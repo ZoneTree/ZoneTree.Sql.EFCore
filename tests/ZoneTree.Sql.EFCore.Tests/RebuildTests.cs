@@ -76,8 +76,8 @@ public partial class ProviderTests
     private RebuildContext RebuildDatabase()
     {
         var builder = new DbContextOptionsBuilder<RebuildContext>();
-        if (server) builder.UseZoneTreeSqlServer(_connection);
-        else builder.UseZoneTreeSql(_connection);
+        if (server) builder.UseZoneTreeSqlServer(_connection, o => o.UseNativeQueries(native));
+        else builder.UseZoneTreeSql(_connection, o => o.UseNativeQueries(native));
         var context = new RebuildContext(builder.Options);
         context.Database.Migrate("20260301000000_Start");
         return context;
@@ -102,14 +102,14 @@ public partial class ProviderTests
     }
 
     [Test]
-    public async Task RebuildRefusesUnexpectedCascadeAndRollsBackFailedCopy()
+    public async Task RebuildRollsBackFailedCopyWithCascade()
     {
         await using var context = RebuildDatabase();
         var db = context.Database;
         db.ExecuteSqlRaw("INSERT INTO Entries (Id, Code) VALUES (1,'a'),(2,'a')");
         db.ExecuteSqlRaw("CREATE TABLE Child (Id INTEGER PRIMARY KEY, Ref INTEGER REFERENCES Entries(Id) ON DELETE CASCADE)");
         db.ExecuteSqlRaw("INSERT INTO Child (Ref) VALUES (1)");
-        Assert.ThrowsAsync<NotSupportedException>(() => db.MigrateAsync());
+        Assert.ThrowsAsync<ZoneTreeSqlException>(() => db.MigrateAsync());
         Assert.That(db.SqlQueryRaw<int>("SELECT Ref AS Value FROM Child").Single(), Is.EqualTo(1));
         db.ExecuteSqlRaw("DROP TABLE Child");
         Assert.Throws<ZoneTreeSqlException>(() => db.Migrate());
@@ -140,12 +140,144 @@ public partial class ProviderTests
             Does.Contain(rule.TrimStart(',', ' ')));
     }
 
+    [TestCase("NO ACTION")]
+    [TestCase("RESTRICT")]
+    [TestCase("CASCADE")]
+    [TestCase("SET NULL")]
+    [TestCase("SET DEFAULT")]
+    public async Task RebuildPreservesIncomingKeysAndDependencies(string action)
+    {
+        await using var context = RebuildDatabase();
+        var db = context.Database;
+        db.ExecuteSqlRaw("INSERT INTO Entries VALUES (4, 'four')");
+        var sql = "CREATE TABLE Child (Id INTEGER PRIMARY KEY, Ref INTEGER REFERENCES Entries(Id) ON DELETE " +
+                  action + ", Doubled INTEGER GENERATED ALWAYS AS (Ref * 2) STORED)";
+        db.ExecuteSqlRaw(sql);
+        db.ExecuteSqlRaw("""
+            CREATE TABLE Leaf (Ref INTEGER REFERENCES Child(Id) ON DELETE CASCADE);
+            CREATE TABLE Audit (Note TEXT);
+            INSERT INTO Child (Id, Ref) VALUES (10, 4);
+            INSERT INTO Leaf (rowid, Ref) VALUES (99, 10);
+            CREATE VIEW Joined AS SELECT Code, Doubled FROM Entries JOIN Child ON Entries.Id = Child.Ref;
+            CREATE INDEX IX_Extra ON Entries (lower(Code)) WHERE Code IS NOT NULL;
+            CREATE INDEX IX_Child ON Child (Ref);
+            CREATE TRIGGER LogEntry AFTER INSERT ON Entries BEGIN INSERT INTO Audit VALUES (NEW.Code); END;
+            CREATE TRIGGER LogChild AFTER INSERT ON Child BEGIN INSERT INTO Audit VALUES ('child'); END;
+            """);
+        await db.MigrateAsync();
+        Check();
+        db.Migrate("20260301000000_Start");
+        Check();
+        db.ExecuteSqlRaw("INSERT INTO Entries VALUES (5, 'five')");
+        db.ExecuteSqlRaw("INSERT INTO Child (Id, Ref) VALUES (11, 5)");
+        Assert.That(db.SqlQueryRaw<string>("SELECT Note AS Value FROM Audit ORDER BY rowid").ToArray(),
+            Is.EqualTo(new[] { "five", "child" }));
+        Assert.Throws<ZoneTreeSqlException>(() => db.ExecuteSqlRaw("INSERT INTO Child (Id, Ref) VALUES (12, -1)"));
+
+        void Check()
+        {
+            Assert.That(db.SqlQueryRaw<int>("SELECT Doubled AS Value FROM Joined WHERE Code='four'").Single(), Is.EqualTo(8));
+            Assert.That(db.SqlQueryRaw<int>("SELECT rowid AS Value FROM Leaf WHERE Ref=10").Single(), Is.EqualTo(99));
+            Assert.That(db.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM Audit").Single(), Is.Zero);
+            Assert.That(db.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM sqlite_master WHERE name IN ('IX_Extra','IX_Child')").Single(),
+                Is.EqualTo(2));
+        }
+    }
+
     [Test]
-    public void RebuildCannotBypassPreflightInScripts()
+    public async Task RebuildRollsBackWhenAViewWouldBreakAfterTheSwap()
+    {
+        await using var context = RebuildDatabase();
+        var db = context.Database;
+        db.Migrate();
+        db.ExecuteSqlRaw("""
+            INSERT INTO Entries VALUES (4, 'four', 3);
+            CREATE VIEW Stock AS SELECT Units FROM Entries;
+            CREATE TABLE Child (Ref INTEGER REFERENCES Entries(Id) ON DELETE CASCADE);
+            INSERT INTO Child VALUES (4);
+            """);
+        Assert.ThrowsAsync<ZoneTreeSqlException>(() => db.MigrateAsync("20260301000000_Start"));
+        Assert.That(db.SqlQueryRaw<int>("SELECT Units AS Value FROM Stock").Single(), Is.EqualTo(3));
+        Assert.That(db.SqlQueryRaw<int>("SELECT Ref AS Value FROM Child").Single(), Is.EqualTo(4));
+        Assert.That(db.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM sqlite_master WHERE name LIKE '__ef_rebuild_%' OR name LIKE '__ef_backup_%'").Single(), Is.Zero);
+        Assert.That(db.GetAppliedMigrations().Count(), Is.EqualTo(2));
+        db.ExecuteSqlRaw("DROP VIEW Stock");
+        await db.MigrateAsync("20260301000000_Start");
+    }
+
+    [Test]
+    public void RebuildRefusesTriggerOnRemovedColumn()
     {
         using var context = RebuildDatabase();
+        var db = context.Database;
+        db.Migrate();
+        db.ExecuteSqlRaw("""
+            CREATE TABLE Audit (Value INTEGER);
+            CREATE TRIGGER UnitsChange AFTER UPDATE OF Units ON Entries BEGIN
+                INSERT INTO Audit VALUES (NEW.Units);
+            END;
+            """);
+        Assert.Throws<NotSupportedException>(() => db.Migrate("20260301000000_Start"));
+        db.ExecuteSqlRaw("INSERT INTO Entries VALUES (1, 'one', 5); UPDATE Entries SET Units = 6");
+        Assert.That(db.SqlQueryRaw<int>("SELECT Value FROM Audit").Single(), Is.EqualTo(6));
+        Assert.That(db.GetAppliedMigrations().Count(), Is.EqualTo(2));
+    }
+
+    [Test]
+    public void RebuildRefusesCyclesWithDeleteActions()
+    {
+        using var context = RebuildDatabase();
+        var db = context.Database;
+        db.ExecuteSqlRaw("""
+            CREATE TABLE A (Id INTEGER PRIMARY KEY, Ref INTEGER REFERENCES Entries(Id) ON DELETE CASCADE,
+                BId INTEGER REFERENCES B(Id) ON DELETE SET NULL);
+            CREATE TABLE B (Id INTEGER PRIMARY KEY, AId INTEGER REFERENCES A(Id) ON DELETE CASCADE);
+            INSERT INTO Entries VALUES (1, 'a');
+            INSERT INTO A VALUES (1, 1, NULL);
+            INSERT INTO B VALUES (2, 1);
+            UPDATE A SET BId = 2;
+            """);
+        Assert.Throws<NotSupportedException>(() => db.Migrate());
+        Assert.That(db.SqlQueryRaw<int>("SELECT BId AS Value FROM A").Single(), Is.EqualTo(2));
+        Assert.That(db.GetAppliedMigrations().Count(), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void RebuildScriptsUpgradeAndDowngrade()
+    {
+        using var context = RebuildDatabase();
+        var db = context.Database;
         var migrator = context.GetService<IMigrator>();
-        Assert.That(migrator.GenerateScript(toMigration: "20260301000000_Start"), Does.Contain("Entries"));
-        Assert.Throws<NotSupportedException>(() => migrator.GenerateScript());
+        const string start = "20260301000000_Start", end = "20260302000000_Rebuild";
+        db.ExecuteSqlRaw("INSERT INTO Entries VALUES (1, NULL)");
+        db.ExecuteSqlRaw(migrator.GenerateScript(start, end));
+        Assert.That(db.SqlQueryRaw<string>("SELECT Code AS Value FROM Entries").Single(), Is.EqualTo("was'null"));
+        Assert.That(db.GetAppliedMigrations().Count(), Is.EqualTo(2));
+        db.ExecuteSqlRaw(migrator.GenerateScript(end, start));
+        Assert.That(db.GetAppliedMigrations().Count(), Is.EqualTo(1));
+        db.ExecuteSqlRaw("INSERT INTO Entries VALUES (2, NULL)");
+        db.Migrate(Migration.InitialDatabase);
+        db.ExecuteSqlRaw(migrator.GenerateScript());
+        Assert.That(db.GetAppliedMigrations().Count(), Is.EqualTo(2));
+        Assert.Throws<NotSupportedException>(() => migrator.GenerateScript(options: MigrationsSqlGenerationOptions.NoTransactions));
+        Assert.Throws<NotSupportedException>(() => migrator.GenerateScript(options: MigrationsSqlGenerationOptions.Idempotent));
+    }
+
+    [TestCase("CREATE TRIGGER Extra AFTER INSERT ON Entries BEGIN SELECT 1; END")]
+    [TestCase("ALTER TABLE Entries ADD COLUMN Extra TEXT")]
+    [TestCase("DROP INDEX IX_Entries_Code; CREATE INDEX IX_Entries_Code ON Entries(Id)")]
+    [TestCase("CREATE TABLE More (Ref INTEGER REFERENCES entries(Id) ON DELETE CASCADE); INSERT INTO More VALUES (4)")]
+    public void RebuildScriptRefusesSchemaDrift(string change)
+    {
+        using var context = RebuildDatabase();
+        var db = context.Database;
+        var sql = context.GetService<IMigrator>().GenerateScript("20260301000000_Start");
+        db.ExecuteSqlRaw("INSERT INTO Entries VALUES (4, 'four')");
+        db.ExecuteSqlRaw(change);
+        Assert.Throws<ZoneTreeSqlException>(() => db.ExecuteSqlRaw(sql));
+        Assert.That(db.SqlQueryRaw<int>("SELECT Id AS Value FROM Entries").Single(), Is.EqualTo(4));
+        if (change.Contains("CASCADE"))
+            Assert.That(db.SqlQueryRaw<int>("SELECT Ref AS Value FROM More").Single(), Is.EqualTo(4));
+        Assert.That(db.GetAppliedMigrations().Count(), Is.EqualTo(1));
     }
 }

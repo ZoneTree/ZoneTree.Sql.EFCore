@@ -121,4 +121,8 @@ dotnet ef database update
 dotnet ef dbcontext scaffold 'Data Source=data/shop' ZoneTree.Sql.EFCore --no-onconfiguring
 ```
 
-The server scaffolding provider name is `ZoneTree.Sql.EFCore.Server`. Use a named connection string for credentials. EF can rebuild ordinary tables for column and constraint changes. Tables with inbound foreign keys or triggers need an explicit migration. Apply automatic rebuilds with `Database.Migrate()` or `dotnet ef database update`. Script generation refuses automatic rebuilds because the live catalog check cannot run in a standalone script. Review the [compatibility notes](docs/compatibility.md), [implementation notes](docs/design.md) and [benchmark guide](docs/perf.md) before deploying.
+The server scaffolding provider name is `ZoneTree.Sql.EFCore.Server`. Use a named connection string for credentials.
+
+For column and constraint changes, EF can rebuild tables in a transaction, including tables with incoming foreign keys, triggers and custom indexes. Use `Database.Migrate()` or `dotnet ef database update` to plan from the live schema. For offline deployment, generate a transactional script for a specific migration range, for example `dotnet ef migrations script Initial AddConstraints`. The script checks the expected schema before replacing tables and stops on unexpected dependencies.
+
+Review the [compatibility notes](docs/compatibility.md), [implementation notes](docs/design.md) and [benchmark guide](docs/perf.md) before deploying.

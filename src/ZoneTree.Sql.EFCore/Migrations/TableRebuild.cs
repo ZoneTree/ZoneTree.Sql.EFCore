@@ -26,8 +26,8 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
         if (model == null || options.HasFlag(MigrationsSqlGenerationOptions.NoTransactions))
             throw new NotSupportedException("A table rebuild requires a target model and transactional migrations.");
 
-        if (options.HasFlag(MigrationsSqlGenerationOptions.Script))
-            throw new NotSupportedException("A table rebuild needs live catalog checks. Apply it with Database.Migrate or supply explicit migration SQL.");
+        if (options.HasFlag(MigrationsSqlGenerationOptions.Script) && Script == null)
+            throw new NotSupportedException("Generate rebuild scripts through IMigrator with a known migration range.");
 
         var results = new List<MigrationCommand>();
         var pending = new List<MigrationOperation>();
@@ -47,7 +47,7 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
             var first = operations.IndexOf(changes[0]);
             var last = operations.IndexOf(changes[^1]);
             var table = model.GetRelationalModel().FindTable(name, null);
-            if (table == null || table.ReferencingForeignKeyConstraints.Any() || table.Triggers.Any()
+            if (table == null
                 || changes.Any(c => c is RenameTableOperation or DropTableOperation or CreateTableOperation)
                 || operations.Skip(first).Take(last - first).Any(op => op is SqlOperation or InsertDataOperation
                     or UpdateDataOperation or DeleteDataOperation))
@@ -55,8 +55,20 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
 
             results.AddRange(base.Generate(pending, model, options));
             pending.Clear();
-            results.Add(new RebuildCheck(Dependencies, table, changes));
-            results.AddRange(base.Generate(Rebuild(table, changes), model, options));
+            // Let the engine rewrite dependent SQL and referencing keys before
+            // we capture the catalog. A copy with renamed columns cannot do that.
+            var renames = changes.OfType<RenameColumnOperation>().ToList();
+            if (renames.Count != 0)
+            {
+                if (renames.Any(r => changes.OfType<AddColumnOperation>().Any(c => c.Name == r.Name) ||
+                    changes.OfType<DropColumnOperation>().Any(c => c.Name == r.NewName)))
+                    throw new NotSupportedException($"Split overlapping column changes on '{name}' into separate migrations.");
+                results.AddRange(base.Generate(renames, model, options));
+                changes.RemoveAll(c => c is RenameColumnOperation);
+            }
+
+            var replacement = base.Generate(Rebuild(table, changes), model, options);
+            results.Add(new RebuildCommand(Dependencies, table, changes, replacement));
         }
         results.AddRange(base.Generate(pending, model, options));
         return results;
@@ -78,6 +90,9 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
         create.CheckConstraints.AddRange(table.CheckConstraints.Select(AddCheckConstraintOperation.CreateFrom));
         create.ForeignKeys.AddRange(table.ForeignKeyConstraints.Select(AddForeignKeyOperation.CreateFrom));
 
+        foreach (var key in create.ForeignKeys)
+            if (key.PrincipalTable == name) key.PrincipalTable = temp;
+
         var destinations = new List<string>();
         var values = new List<string>();
         foreach (var column in table.Columns.OrderBy(c => c.Order ?? int.MaxValue))
@@ -93,21 +108,17 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
             create.Columns.Add(definition);
             if (column.ComputedColumnSql != null) continue;
 
-            var source = column.Name;
             ColumnOperation? fallback = null;
             bool added = false;
             for (int i = changes.Count - 1; i >= 0; --i)
             {
                 switch (changes[i])
                 {
-                    case RenameColumnOperation rename when rename.NewName == source:
-                        source = rename.Name;
-                        break;
-                    case AddColumnOperation add when add.Name == source:
+                    case AddColumnOperation add when add.Name == column.Name:
                         fallback = add;
                         added = true;
                         break;
-                    case AlterColumnOperation alter when alter.Name == source && !alter.IsNullable:
+                    case AlterColumnOperation alter when alter.Name == column.Name && !alter.IsNullable:
                         fallback = alter;
                         break;
                 }
@@ -121,7 +132,7 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
                 literal = Dependencies.TypeMappingSource.GetMappingForValue(defaultValue).GenerateSqlLiteral(defaultValue);
             if (added && literal == null) continue;
             destinations.Add(Quote(column.Name));
-            values.Add(added ? literal! : literal == null ? Quote(source) : $"COALESCE({Quote(source)}, {literal})");
+            values.Add(added ? literal! : literal == null ? Quote(column.Name) : $"COALESCE({Quote(column.Name)}, {literal})");
         }
         if (values.Count == 0)
             throw new NotSupportedException($"No columns available to copy while rebuilding '{name}'.");
@@ -129,7 +140,7 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
         List<MigrationOperation> result =
         [
             create,
-            new SqlOperation { Sql = $"INSERT INTO {Quote(temp)} ({string.Join(", ", destinations)}) " +
+            new SqlOperation { Sql = $"INSERT OR ABORT INTO {Quote(temp)} ({string.Join(", ", destinations)}) " +
                                      $"SELECT {string.Join(", ", values)} FROM {Quote(name)};" },
             new DropTableOperation { Name = name },
             new RenameTableOperation { Name = temp, NewName = name }

@@ -5,6 +5,8 @@ namespace ZoneTree.Sql.EFCore;
 internal sealed partial class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGeneratorDependencies dependencies)
     : MigrationsSqlGenerator(dependencies)
 {
+    internal RebuildScript? Script { get; set; }
+
     public override IReadOnlyList<MigrationCommand> Generate(IReadOnlyList<MigrationOperation> operations,
         IModel? model = null, MigrationsSqlGenerationOptions options = MigrationsSqlGenerationOptions.Default)
     {
@@ -31,7 +33,9 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGenera
             rewritten[index] = copy;
             foreach (var key in group) rewritten.Remove(key);
         }
-        return GenerateWithRebuilds(rewritten, model, options);
+        var commands = GenerateWithRebuilds(rewritten, model, options);
+        return options.HasFlag(MigrationsSqlGenerationOptions.Script) && Script != null
+            ? Script.Expand(commands) : commands;
     }
 
     private string Quote(string name) => Dependencies.SqlGenerationHelper.DelimitIdentifier(name);
