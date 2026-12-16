@@ -6,12 +6,9 @@ using ZoneTree.Sql.Server;
 
 namespace ZoneTree.Sql.EFCore.LookupBenchmarks;
 
-internal static partial class Program
+internal static class Program
 {
     private const string Lookup = "SELECT Score FROM Items WHERE Id = @id";
-
-    [ZoneTreeLookup<Item>(nameof(Item.Score))]
-    private static partial int GetScore(Catalog db, int id);
 
     private static async Task Main(string[] args)
     {
@@ -63,11 +60,6 @@ internal static partial class Program
             else
                 builder.UseZoneTreeSql((ZoneTreeSqlConnection)connection, o => o.UseNativeQueries(native));
             Benchmark.Measure($"{label} EF native={native}", count, builder.Options);
-            if (native)
-            {
-                using var db = new Catalog(builder.Options);
-                Benchmark.Run($"{label} typed", count, id => GetScore(db, id));
-            }
         }
     }
 }

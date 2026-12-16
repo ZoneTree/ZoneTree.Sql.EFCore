@@ -19,7 +19,7 @@ dotnet restore tests/ZoneTree.Sql.EFCore.PackageSmoke --source .tmp/codex/valida
 dotnet run --project tests/ZoneTree.Sql.EFCore.PackageSmoke -c Release --no-restore
 ```
 
-A successful AOT run prints `AOT smoke passed for embedded and server`. CI checks the generated parameter factory, direct terminal reader and captured parameter interceptor before executing the application. Native AOT support is experimental. The package consumer tests both transports, including a partial lookup method supplied by the generator in the embedded package through a server package reference.
+A successful AOT run prints `AOT smoke passed for embedded and server`. CI checks the generated parameter factory, direct terminal reader and captured parameter interceptor before executing the application. Native AOT support is experimental. The package consumer checks inserts, updates and a parameterized LINQ query on both transports.
 
 ## Publishing
 

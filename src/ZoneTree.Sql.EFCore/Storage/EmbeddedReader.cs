@@ -21,7 +21,6 @@ internal class EmbeddedReader : NativeReader
 
     internal override void Bind(string name, object? value) => _statement.Bind(name, value);
     internal override void Bind(int ordinal, object? value) => _statement.Bind(ordinal, value);
-    internal override void BindInteger(int ordinal, long value) => _statement.Bind(ordinal, value);
     protected override bool Step() => _statement.Step();
     protected override ValueTask<bool> StepAsync(CancellationToken token) => _statement.StepAsync(token);
     protected override ValueTask ReleaseAsync()

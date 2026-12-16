@@ -24,7 +24,6 @@ internal abstract class NativeReader : DbDataReader
     protected abstract void Acquire(DbConnection connection, string sql, TimeSpan timeout);
     internal abstract void Bind(string name, object? value);
     internal abstract void Bind(int ordinal, object? value);
-    internal abstract void BindInteger(int ordinal, long value);
     protected abstract bool Step();
     protected abstract ValueTask<bool> StepAsync(CancellationToken token);
     protected abstract ValueTask ReleaseAsync();

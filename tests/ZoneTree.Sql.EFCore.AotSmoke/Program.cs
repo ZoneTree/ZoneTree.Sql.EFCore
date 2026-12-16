@@ -4,14 +4,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ZoneTree.Sql.EFCore.AotSmoke;
 
-internal static partial class Program
+internal static class Program
 {
-    [ZoneTreeLookup<Item>(nameof(Item.Name))]
-    private static partial string GetName(SmokeContext db, int key);
-
-    [ZoneTreeLookup<Item>(nameof(Item.Id), OrDefault = true)]
-    private static partial int GetId(SmokeContext db, int key);
-
     private static async Task Main()
     {
         await Check(null);
@@ -38,11 +32,11 @@ internal static partial class Program
             {
                 var name = db.Items.Where(x => x.Id == id).Select(x => x.Name).Single();
                 var asyncName = await db.Items.Where(x => x.Id == id).Select(x => x.Name).SingleAsync();
-                if (name != (id == 1 ? "native" : "second") || asyncName != name || GetName(db, id) != name)
+                if (name != (id == 1 ? "native" : "second") || asyncName != name)
                     throw new InvalidOperationException("Incorrect scalar projection.");
             }
             var absent = 99;
-            if (GetId(db, absent) != 0 || await db.Items.Where(x => x.Id == absent).Select(x => x.Id).SingleOrDefaultAsync() != 0)
+            if (await db.Items.Where(x => x.Id == absent).Select(x => x.Id).SingleOrDefaultAsync() != 0)
                 throw new InvalidOperationException("Missing key returned a value.");
             using var cancel = new CancellationTokenSource();
             cancel.Cancel();
@@ -68,7 +62,9 @@ internal static partial class Program
                 throw new Exception("Multiple matches accepted.");
             }
             catch (InvalidOperationException) { }
-            if (GetId(db, 2) != 2) throw new InvalidOperationException("Failed to reuse reader.");
+            var existing = 2;
+            if (db.Items.Where(x => x.Id == existing).Select(x => x.Id).Single() != existing)
+                throw new InvalidOperationException("Failed to reuse reader.");
             db.Database.ExecuteSqlRaw("DROP TABLE Items");
         }
     }

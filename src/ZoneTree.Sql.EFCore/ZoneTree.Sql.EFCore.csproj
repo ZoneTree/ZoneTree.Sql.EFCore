@@ -3,7 +3,7 @@
     <IsPackable>true</IsPackable>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Entity Framework Core relational provider for ZoneTree.Sql.</Description>
-    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackLookupGenerator</TargetsForTfmSpecificContentInPackage>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackCapturedParameterGenerator</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
@@ -14,7 +14,7 @@
     <ProjectReference Include="../ZoneTree.Sql.EFCore.Generators/ZoneTree.Sql.EFCore.Generators.csproj"
                       ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
-  <Target Name="PackLookupGenerator">
+  <Target Name="PackCapturedParameterGenerator">
     <MSBuild Projects="../ZoneTree.Sql.EFCore.Generators/ZoneTree.Sql.EFCore.Generators.csproj"
              Targets="GetTargetPath" RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained;PublishAot">
       <Output TaskParameter="TargetOutputs" ItemName="_GeneratorAssembly" />

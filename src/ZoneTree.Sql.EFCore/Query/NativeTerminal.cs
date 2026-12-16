@@ -10,21 +10,6 @@ internal static class NativeTerminal
     public static T Read<T>(RelationalQueryContext context, ZoneTreeCommand command,
         Func<QueryContext, DbDataReader, ResultContext, SingleQueryResultCoordinator, T> shape,
         bool orDefault, bool threadChecks)
-        => Execute(context, command, shape, orDefault, threadChecks, new Parameters(command));
-
-    internal interface IBindings
-    {
-        void Bind(NativeReader reader, RelationalQueryContext context);
-    }
-
-    private readonly struct Parameters(ZoneTreeCommand command) : IBindings
-    {
-        public void Bind(NativeReader reader, RelationalQueryContext context) => command.Bind(reader, context.Parameters);
-    }
-
-    internal static T Execute<T, TBindings>(RelationalQueryContext context, ZoneTreeCommand command,
-        Func<QueryContext, DbDataReader, ResultContext, SingleQueryResultCoordinator, T> shape,
-        bool orDefault, bool threadChecks, TBindings bindings) where TBindings : struct, IBindings
     {
         using var guard = threadChecks ? ZoneTreeConcurrencyDetector.EnterSync(context.ConcurrencyDetector) : (ConcurrencyDetectorCriticalSectionDisposer?)null;
         var connection = (ZoneTreeConnection)context.Connection;
@@ -37,7 +22,7 @@ internal static class NativeTerminal
             try
             {
                 using var reader = connection.LeaseReader(command.CommandText);
-                bindings.Bind(reader, context);
+                command.Bind(reader, context.Parameters);
                 found = reader.Read();
                 if (found) value = shape(context, reader, null!, null!);
                 extra = found && reader.Read();

@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -7,7 +6,6 @@ public static class ZoneTreeSqlServiceCollectionExtensions
 {
     public static IServiceCollection AddEntityFrameworkZoneTreeSql(this IServiceCollection services)
     {
-        services.TryAddScoped<LookupSession>();
         new EntityFrameworkRelationalServicesBuilder(services)
             .TryAdd<LoggingDefinitions, Definitions>()
             .TryAdd<IDatabaseProvider, DatabaseProvider<ZoneTreeSqlOptionsExtension>>()

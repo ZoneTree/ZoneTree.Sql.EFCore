@@ -21,7 +21,6 @@ internal sealed class ServerReader : NativeReader
 
     internal override void Bind(string name, object? value) => _statement.Bind(name, value);
     internal override void Bind(int ordinal, object? value) => _statement.Bind(ordinal, value);
-    internal override void BindInteger(int ordinal, long value) => _statement.Bind(ordinal, value);
     private bool _batch;
 
     internal override void EnableBatch() => _batch = true;

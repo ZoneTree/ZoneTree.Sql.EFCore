@@ -1,7 +1,6 @@
 using System.Net;
 using Microsoft.EntityFrameworkCore;
 using ZoneTree.Sql;
-using ZoneTree.Sql.EFCore;
 using ZoneTree.Sql.Server;
 
 await Check(new DbContextOptionsBuilder<Shop>().UseZoneTreeSql("Data Source=:memory:").Options);
@@ -28,13 +27,6 @@ static async Task Check(DbContextOptions<Shop> options)
     var id = items[0].Id;
     var name = await db.Products.Where(p => p.Id == id).Select(p => p.Name).SingleAsync();
     if (name != "keyboard!") throw new InvalidOperationException(name);
-    if (Lookups.ProductName(db, id) != name) throw new InvalidOperationException("Generated lookup failed.");
-}
-
-static partial class Lookups
-{
-    [ZoneTreeLookup<Product>(nameof(Product.Name))]
-    public static partial string ProductName(Shop db, int id);
 }
 
 sealed class Shop(DbContextOptions<Shop> options) : DbContext(options)

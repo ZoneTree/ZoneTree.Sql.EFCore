@@ -72,27 +72,11 @@ For many typed arrays and lists, `ids.Contains(p.Id)` becomes `"Id" IN @ids`. Th
 
 Automatic retries are off by default. For replayable work, `o.EnableConflictRetries()` retries write conflicts, lock timeouts and schema conflicts. With this option, execute a user-managed transaction inside `Database.CreateExecutionStrategy().ExecuteAsync(...)`. A connection failure can leave commit status unknown. The provider never retries that failure automatically.
 
-## Native AOT and generated lookups
+## Native AOT
 
 EF's build-time LINQ precompiler can use native parameter binding and direct terminal reads on both transports. The [AOT smoke project](tests/ZoneTree.Sql.EFCore.AotSmoke) shows the EF Tasks, Design and interceptor settings. EF's Native AOT support is experimental. Publish and test the queries your application uses.
 
-For frequently repeated scalar reads by primary key, the provider packages include a C# source generator. With the `Shop` model above, declare a method in a top-level static partial class and call `ProductQueries.Price(shop, item.Id)`.
-
-```csharp
-using ZoneTree.Sql.EFCore;
-
-public static partial class ProductQueries
-{
-    [ZoneTreeLookup<Product>(nameof(Product.Price))]
-    public static partial decimal Price(Shop db, int id);
-}
-```
-
-The generated method reads the database synchronously and skips tracking. A missing row throws as with `Single()`. Set `OrDefault = true` on the attribute for `SingleOrDefault()` semantics. A second row always throws. The method honors the current transaction, command interceptors and `UseNativeQueries(false)`.
-
-Use a unique method name, the context and one primary key argument, and the exact mapped scalar result type. The generator supports common integer, floating-point, decimal, Boolean, string, binary, GUID and date/time projections. At first use it checks the EF model and resolves table and column names. Use ordinary LINQ for filtered entities, inheritance, shared or split tables, composite keys, and converted keys or projections. A generated lookup rejects those mappings with `NotSupportedException`.
-
-The analyzer ships in `ZoneTree.Sql.EFCore` and also flows through the server package. Projects referencing the source directly need the [analyzer project reference](tests/ZoneTree.Sql.EFCore.AotSmoke/ZoneTree.Sql.EFCore.AotSmoke.csproj). See the [lookup measurements](docs/perf.md#native-aot-and-jit-lookup-benchmark) for latency and allocations.
+The provider packages include a C# generator that optimizes captured parameters in EF's precompiled LINQ queries. Projects referencing the source directly can enable this optimization with the [analyzer project reference](tests/ZoneTree.Sql.EFCore.AotSmoke/ZoneTree.Sql.EFCore.AotSmoke.csproj). See the [lookup measurements](docs/perf.md#native-aot-and-jit-lookup-benchmark) for latency and allocations.
 
 ## Queries
 

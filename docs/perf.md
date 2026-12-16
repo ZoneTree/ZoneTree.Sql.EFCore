@@ -8,11 +8,11 @@ The [lookup benchmark](../benchmarks/ZoneTree.Sql.EFCore.LookupBenchmarks) uses 
 - **JIT with generated EF code** compiles the same generated C# at runtime. ZoneTree's EF interceptor files matched byte for byte between the AOT and JIT builds.
 - **JIT with `EF.CompileQuery`** uses the runtime query pipeline from the original benchmark. This control shows the cost of changing the EF execution path.
 
-The `native` flag selects `UseNativeQueries`. Before the change EF generated a standard parameter that failed the [native binding check](../src/ZoneTree.Sql.EFCore/Storage/ZoneTreeCommand.cs). Both settings used ADO.NET for this lookup. The updated provider preserves native bindings and uses the [direct terminal reader](../src/ZoneTree.Sql.EFCore/Query/NativeTerminal.cs) when eligible. The [typed lookup](../README.md#native-aot-and-generated-lookups) takes the key directly. The raw reference reuses a prepared ZoneTree statement outside EF.
+The `native` flag selects `UseNativeQueries`. Before the change EF generated a standard parameter that failed the [native binding check](../src/ZoneTree.Sql.EFCore/Storage/ZoneTreeCommand.cs). Both settings used ADO.NET for this lookup. The updated provider preserves native bindings and uses the [direct terminal reader](../src/ZoneTree.Sql.EFCore/Query/NativeTerminal.cs) when eligible. The raw reference reuses a prepared ZoneTree statement outside EF.
 
 ### ZoneTree Native AOT results
 
-Measured on December 16, 2026 with .NET 11.0.0, EF Core 11.0.1 and Linux x64 on an Intel Core Ultra 7 265KF. The previous AOT executable and three new builds ran in rotating order, six fresh processes per build. Each workload used 2,000 warmups and 20,000 synchronous lookups, cycling through 1,000 keys in a 1,050-row in-memory database. Each connection stayed open. The server ran in process over TCP loopback. Processes were restricted to CPUs 2–7. JIT tiering was disabled. All 180 workload checksums matched.
+Measured on December 16, 2026 with the benchmark in `e1894a4`, .NET 11.0.0, EF Core 11.0.1 and Linux x64 on an Intel Core Ultra 7 265KF. The previous AOT executable and three new builds ran in rotating order, six fresh processes per build. Each workload used 2,000 warmups and 20,000 synchronous lookups, cycling through 1,000 keys in a 1,050-row in-memory database. Each connection stayed open. The server ran in process over TCP loopback. Processes were restricted to CPUs 2–7. JIT tiering was disabled. All reported workloads produced matching checksums.
 
 Each p50, p99 and allocation figure is the median of six process results. The range shows the smallest and largest process p50. Bytes include allocations on the calling thread only.
 
@@ -21,15 +21,13 @@ Each p50, p99 and allocation figure is the median of six process results. The ra
 | Embedded, previous EF native enabled | 3,085 | 3,606 | 4,048 | 3,037–3,129 |
 | Embedded, EF driver | 2,770 | 5,814 | 3,184 | 2,723–2,810 |
 | Embedded, EF native | 2,290 | 2,859 | 2,088 | 2,254–2,316 |
-| Embedded, typed | 334 | 455 | 0 | 323–336 |
 | Embedded, raw | 126 | 223 | 0 | 123–130 |
 | Server, previous EF native enabled | 11,142 | 12,962 | 4,201.5 | 11,083–11,327 |
 | Server, EF driver | 10,992 | 15,087 | 3,337.2 | 10,867–11,095 |
 | Server, EF native | 10,356 | 12,342 | 2,200.6 | 10,162–10,460 |
-| Server, typed | 7,963 | 9,345 | 112.3 | 7,757–8,199 |
 | Server, raw | 7,622 | 8,797 | 112 | 7,355–7,663 |
 
-With native queries enabled, ordinary LINQ reduced median latency by 26% embedded and 7% over loopback. It still constructs expression trees and a query context per call. Passing the key directly to the typed method took 334 ns embedded with zero measured caller allocations after warmup. The embedded driver-only p99 increased from 4,423 to 5,814 ns even as its median fell from 3,104 to 2,770 ns.
+With native queries enabled, ordinary LINQ reduced median latency by 26% embedded and 7% over loopback. It still constructs expression trees and a query context per call. The embedded driver-only p99 increased from 4,423 to 5,814 ns even as its median fell from 3,104 to 2,770 ns.
 
 ### Runtime controls
 
@@ -37,14 +35,12 @@ With native queries enabled, ordinary LINQ reduced median latency by 26% embedde
 | --- | ---: | ---: | ---: |
 | Embedded, EF driver | 2,770 | 2,714 | 1,025 |
 | Embedded, EF native | 2,290 | 2,190 | 547 |
-| Embedded, typed | 334 | 378 | 391 |
 | Embedded, raw | 126 | 114 | 114 |
 | Server, EF driver | 10,992 | 11,267 | 9,251 |
 | Server, EF native | 10,356 | 10,456 | 8,569 |
-| Server, typed | 7,963 | 8,391 | 8,498 |
 | Server, raw | 7,622 | 7,915 | 7,990 |
 
-Only the EF driver and EF native rows switch to `EF.CompileQuery` in the last column. The typed and raw rows execute the same code in both JIT builds. The earlier SQLite and PostgreSQL measurements below used a different benchmark run.
+Only the EF driver and EF native rows switch to `EF.CompileQuery` in the last column. The raw rows execute the same code in both JIT builds. The earlier SQLite and PostgreSQL measurements below used a different benchmark run.
 
 ### Reproducing the lookup comparison
 
