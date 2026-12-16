@@ -11,16 +11,25 @@ internal sealed class CommandBuilderFactory(RelationalCommandBuilderDependencies
     }
 }
 
-internal sealed class ZoneTreeCommand(RelationalCommandBuilderDependencies dependencies, IRelationalCommand template)
-    : RelationalCommand(dependencies, template.CommandText, template.LogCommandText, template.Parameters)
+// Record offsets while generating SQL. Delimiters in identifiers, JSON and
+// literal values must never be treated as statement boundaries.
+internal readonly record struct WriteBoundary(int Text, int Parameter);
+
+internal sealed class ZoneTreeCommand(RelationalCommandBuilderDependencies dependencies, string text,
+    string logText, IReadOnlyList<IRelationalParameter> parameters)
+    : RelationalCommand(dependencies, text, logText, parameters)
 {
+    internal ZoneTreeCommand(RelationalCommandBuilderDependencies dependencies, IRelationalCommand template)
+        : this(dependencies, template.CommandText, template.LogCommandText, template.Parameters) { }
+
     private RelationalDataReader? _reader;
-    internal bool SingleWrite { get; set; }
+    internal List<WriteBoundary>? Boundaries { get; set; }
+    internal bool IsWrite { get; set; }
     internal bool BindByOrdinal { get; set; }
 
     private bool CanLease(RelationalCommandParameterObject p)
     {
-        if ((p.CommandSource != CommandSource.LinqQuery && !(p.CommandSource == CommandSource.SaveChanges && SingleWrite))
+        if ((p.CommandSource != CommandSource.LinqQuery && !(p.CommandSource == CommandSource.SaveChanges && IsWrite))
             || p.ReaderColumns != null ||
             p.Connection is not ZoneTreeConnection { Options.NativeQueries: true }) return false;
         return CanBind && (p.Logger is not { } logger || !NeedsDiagnostics(logger));
@@ -86,8 +95,15 @@ internal sealed class ZoneTreeCommand(RelationalCommandBuilderDependencies depen
         {
             command.CommandText = CommandText;
             if (connection.CommandTimeout is int timeout) command.CommandTimeout = timeout;
-            reader = connection.Options.Reader(connection.DbConnection, CommandText, TimeSpan.FromSeconds(command.CommandTimeout));
-            Bind(reader, p.ParameterValues!);
+            var timeoutValue = TimeSpan.FromSeconds(command.CommandTimeout);
+            if (Boundaries != null && !connection.Options.IsServer)
+                reader = new EmbeddedBatch(connection.DbConnection, this, p.ParameterValues!, timeoutValue);
+            else
+            {
+                reader = connection.Options.Reader(connection.DbConnection, CommandText, timeoutValue);
+                if (Boundaries != null) reader.EnableBatch();
+                Bind(reader, p.ParameterValues!);
+            }
             _reader ??= CreateRelationalDataReader();
             _reader.Initialize(connection, command, reader, default, null);
             return _reader;
@@ -101,32 +117,41 @@ internal sealed class ZoneTreeCommand(RelationalCommandBuilderDependencies depen
     }
 }
 
-internal sealed class QueryParameter(string invariantName, string name, RelationalTypeMapping mapping,
-    bool? nullable, bool collection) : IRelationalParameter
+// The EF query precompiler inspects TypeMappedRelationalParameter when
+// emitting generated code. Keep the standard metadata and binding contract.
+#pragma warning disable EF1001
+internal sealed class QueryParameter : Microsoft.EntityFrameworkCore.Storage.Internal.TypeMappedRelationalParameter
 {
-    public string InvariantName => invariantName;
-    public void AddDbParameter(DbCommand command, IReadOnlyDictionary<string, object?>? values)
-        => AddDbParameter(command, values![invariantName]);
+    private readonly RelationalTypeMapping _mapping;
+    private readonly bool _collection;
 
-    public void AddDbParameter(DbCommand command, object? value)
+    internal QueryParameter(string invariantName, string name, RelationalTypeMapping mapping,
+        bool? nullable, bool collection) : base(invariantName, name, mapping, nullable)
     {
-        if (!collection)
+        _mapping = mapping;
+        _collection = collection;
+    }
+
+    public override void AddDbParameter(DbCommand command, object? value)
+    {
+        if (!_collection)
         {
-            command.Parameters.Add(mapping.CreateParameter(command, name, value, nullable));
+            base.AddDbParameter(command, value);
             return;
         }
         var parameter = command.CreateParameter();
-        parameter.ParameterName = name;
+        parameter.ParameterName = Name;
         parameter.Value = value;
         command.Parameters.Add(parameter);
     }
 
     internal void Bind(NativeReader reader, IReadOnlyDictionary<string, object?> values, int ordinal)
     {
-        var value = values[invariantName];
-        if (!collection && mapping.Converter is { } converter)
+        var value = values[InvariantName];
+        if (!_collection && _mapping.Converter is { } converter)
             value = converter.ConvertToProvider(value);
-        if (ordinal == 0) reader.Bind(name, value);
+        if (ordinal == 0) reader.Bind(Name, value);
         else reader.Bind(ordinal, value);
     }
 }
+#pragma warning restore EF1001

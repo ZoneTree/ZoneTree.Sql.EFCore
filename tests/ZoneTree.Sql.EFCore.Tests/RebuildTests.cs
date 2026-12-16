@@ -119,4 +119,33 @@ public partial class ProviderTests
         await db.MigrateAsync();
         Assert.That(db.GetAppliedMigrations().Count(), Is.EqualTo(2));
     }
+
+    [TestCase("CHECK (length(Code) > 1)")]
+    [TestCase("UNIQUE")]
+    [TestCase(", CONSTRAINT CK_Entries CHECK (Code <> 'forbidden')")]
+    [TestCase(", CONSTRAINT AK_Entries_Code UNIQUE (Id, Code)")]
+    public async Task RebuildRefusesUnmodeledConstraints(string rule)
+    {
+        await using var context = RebuildDatabase();
+        var db = context.Database;
+        db.ExecuteSqlRaw("DROP TABLE Entries");
+        var ddl = "CREATE TABLE Entries (Id INTEGER PRIMARY KEY, Code TEXT " + rule + ")";
+        db.ExecuteSqlRaw(ddl);
+        db.ExecuteSqlRaw("INSERT INTO Entries VALUES (1, 'keep')");
+        Assert.Throws<NotSupportedException>(() => db.Migrate());
+        Assert.ThrowsAsync<NotSupportedException>(() => db.MigrateAsync());
+        Assert.That(db.GetAppliedMigrations().Count(), Is.EqualTo(1));
+        Assert.That(db.SqlQueryRaw<string>("SELECT Code AS Value FROM Entries").Single(), Is.EqualTo("keep"));
+        Assert.That(db.SqlQueryRaw<string>("SELECT sql AS Value FROM sqlite_master WHERE name='Entries'").Single(),
+            Does.Contain(rule.TrimStart(',', ' ')));
+    }
+
+    [Test]
+    public void RebuildCannotBypassPreflightInScripts()
+    {
+        using var context = RebuildDatabase();
+        var migrator = context.GetService<IMigrator>();
+        Assert.That(migrator.GenerateScript(toMigration: "20260301000000_Start"), Does.Contain("Entries"));
+        Assert.Throws<NotSupportedException>(() => migrator.GenerateScript());
+    }
 }

@@ -8,7 +8,7 @@ internal sealed class ZoneTreeConnection(RelationalConnectionDependencies depend
 
     private string? _timeoutSettings;
     private int _defaultTimeout;
-    private NativeReader? _terminalReader;
+    private NativeReader? _cachedReader;
 
     internal NativeReader LeaseReader(string sql)
     {
@@ -25,10 +25,10 @@ internal sealed class ZoneTreeConnection(RelationalConnectionDependencies depend
             seconds = _defaultTimeout;
         }
         var timeout = TimeSpan.FromSeconds(seconds);
-        if (_terminalReader == null) return _terminalReader = Options.Reader(db, sql, timeout);
-        if (!_terminalReader.IsClosed) return Options.Reader(db, sql, timeout);
-        _terminalReader.Reopen(db, sql, timeout);
-        return _terminalReader;
+        if (_cachedReader == null) return _cachedReader = Options.Reader(db, sql, timeout);
+        if (!_cachedReader.IsClosed) return Options.Reader(db, sql, timeout);
+        _cachedReader.Reopen(db, sql, timeout);
+        return _cachedReader;
     }
 
     protected override DbConnection CreateDbConnection()

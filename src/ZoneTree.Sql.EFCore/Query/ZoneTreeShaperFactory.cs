@@ -14,8 +14,7 @@ internal sealed class ZoneTreeShaperFactory(
     public ShapedQueryCompilingExpressionVisitor Create(QueryCompilationContext context)
         => new Visitor(dependencies, relational, context);
 
-    // Keep the EF-specific shape check here. Unknown shapes, split queries and
-    // precompiled queries retain the original expression built by EF.
+    // Unknown shapes and split queries retain the original expression built by EF.
 #pragma warning disable EF1001, EF9100
     private sealed class Visitor(ShapedQueryCompilingExpressionVisitorDependencies dependencies,
         RelationalShapedQueryCompilingExpressionVisitorDependencies relational, QueryCompilationContext context)
@@ -25,8 +24,7 @@ internal sealed class ZoneTreeShaperFactory(
         {
             var original = base.VisitExtension(node);
             if (node is not ShapedQueryExpression { QueryExpression: SelectExpression select } query
-                || QueryCompilationContext.IsPrecompiling || QueryCompilationContext.IsBuffering
-                || !RuntimeFeature.IsDynamicCodeSupported || select.Tables.Any(t => t is FromSqlExpression))
+                || QueryCompilationContext.IsBuffering || select.Tables.Any(t => t is FromSqlExpression))
                 return original;
 
             var terminal = query.ResultCardinality != ResultCardinality.Enumerable;
@@ -37,17 +35,34 @@ internal sealed class ZoneTreeShaperFactory(
                 || resolverType != typeof(RelationalCommandResolver))
                 return original;
 
+            var flat = IsProjection(query.ShaperExpression) && CanCompile(shaper);
+            if (QueryCompilationContext.IsPrecompiling)
+            {
+                // EF emits both lambdas as C#. Keep its resolver, including any
+                // branches for nullable parameters, and never compile a delegate here.
+                if (!flat || outer == null || call.Arguments[2] is not ConstantExpression { Value: null })
+                    return original;
+                return Call(typeof(ZoneTreePrecompiledQuery), QueryCompilationContext.IsAsync
+                        ? nameof(ZoneTreePrecompiledQuery.ReadAsync) : nameof(ZoneTreePrecompiledQuery.Read),
+                    [shaper.ReturnType], [.. call.Arguments, Constant(query.ResultCardinality == ResultCardinality.SingleOrDefault)]);
+            }
+            if (!RuntimeFeature.IsDynamicCodeSupported) return original;
+
             var options = RelationalOptionsExtension.Extract(QueryCompilationContext.ContextOptions);
             var processor = RelationalDependencies.RelationalParameterBasedSqlProcessorFactory.Create(
                 new RelationalParameterBasedSqlProcessorParameters(options.UseRelationalNulls, options.ParameterizedCollectionMode));
             var plan = new QueryPlan(select, processor, RelationalDependencies.QuerySqlGeneratorFactory);
             var args = call.Arguments.ToArray();
             args[1] = Constant(new RelationalCommandResolver(plan.Resolve));
-            var flat = IsProjection(query.ShaperExpression) && CanCompile(shaper);
             if (flat) args[3] = Constant(shaper.Compile(), shaper.Type);
 
             var enumerable = call.Update(null, args);
-            if (outer == null) return enumerable;
+            if (outer == null)
+            {
+                if (!flat || QueryCompilationContext.IsAsync) return enumerable;
+                return Call(typeof(NativeRange), nameof(NativeRange.Create), [shaper.ReturnType],
+                    args[0], Constant(plan), args[3], args[4], args[5], args[6], args[7]);
+            }
             var terminalArgs = outer.Arguments.ToArray();
             terminalArgs[0] = enumerable;
             var fallback = outer.Update(null, terminalArgs);

@@ -2,10 +2,12 @@ using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.EFCore;
 
-internal sealed class EmbeddedReader : NativeReader
+internal class EmbeddedReader : NativeReader
 {
     private ZoneTreeSqlSession.StatementLease _lease;
     private ZoneTreeSqlStatement _statement = null!;
+
+    protected EmbeddedReader() { }
 
     internal EmbeddedReader(DbConnection connection, string sql, TimeSpan timeout)
         => Reopen(connection, sql, timeout);
@@ -19,6 +21,7 @@ internal sealed class EmbeddedReader : NativeReader
 
     internal override void Bind(string name, object? value) => _statement.Bind(name, value);
     internal override void Bind(int ordinal, object? value) => _statement.Bind(ordinal, value);
+    internal override void BindInteger(int ordinal, long value) => _statement.Bind(ordinal, value);
     protected override bool Step() => _statement.Step();
     protected override ValueTask<bool> StepAsync(CancellationToken token) => _statement.StepAsync(token);
     protected override ValueTask ReleaseAsync()
@@ -57,4 +60,42 @@ internal sealed class EmbeddedReader : NativeReader
     public override string GetString(int ordinal) => _statement.GetString(ordinal);
     protected override byte[] Blob(int ordinal) => _statement.GetBlob(ordinal);
     protected override SqlValue Value(int ordinal) => _statement.GetValue(ordinal);
+}
+
+// Embedded sessions lease one prepared statement at a time. EF advances
+// after each RETURNING result and expects intervening writes to run too.
+internal sealed class EmbeddedBatch(DbConnection connection, ZoneTreeCommand command,
+    IReadOnlyDictionary<string, object?> values, TimeSpan timeout) : EmbeddedReader
+{
+    private int _index;
+    private WriteBoundary _start;
+    private bool _leased;
+
+    public override bool NextResult() => Advance(default, async: false).GetAwaiter().GetResult();
+
+    public override Task<bool> NextResultAsync(CancellationToken cancellationToken)
+        => Advance(cancellationToken, async: true).AsTask();
+
+    private async ValueTask<bool> Advance(CancellationToken token, bool async)
+    {
+        if (IsClosed) return false;
+        var boundaries = command.Boundaries!;
+        while (_index <= boundaries.Count)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_leased) Close();
+            var end = _index < boundaries.Count ? boundaries[_index]
+                : new WriteBoundary(command.CommandText.Length, command.Parameters.Count);
+            Reopen(connection, command.CommandText[_start.Text..end.Text], timeout);
+            _leased = true;
+            for (int i = _start.Parameter; i < end.Parameter; ++i)
+                ((QueryParameter)command.Parameters[i]).Bind(this, values, 0);
+            _start = end;
+            ++_index;
+            if (FieldCount != 0) return true;
+            if (async) await ReadAsync(token).ConfigureAwait(false);
+            else Read();
+        }
+        return false;
+    }
 }

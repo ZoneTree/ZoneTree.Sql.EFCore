@@ -108,4 +108,22 @@ public partial class ProviderTests
         Assert.That(model.Tables.OfType<DatabaseView>().Single().Columns.Select(c => c.Name),
             Is.EqualTo(new[] { "Id", "Total" }));
     }
+
+    [Test]
+    public void FlatRangeSupportsInspectionEarlyExitAndReuse()
+    {
+        Seed();
+        var query = _db.Products.OrderBy(x => x.Id).Select(x => x.Name);
+        Assert.That(query.ToQueryString(), Does.Contain("ORDER BY"));
+        using (var command = query.CreateDbCommand())
+            Assert.That(command.CommandText, Does.Contain("Products"));
+        using (var rows = query.GetEnumerator())
+        {
+            Assert.That(rows.MoveNext(), Is.True);
+            Assert.That(rows.Current, Is.EqualTo("ab1"));
+        }
+        var values = query.ToArray();
+        Assert.That(values, Has.Length.EqualTo(_db.Products.Count()));
+        Assert.That(query.ToArray(), Is.EqualTo(values));
+    }
 }

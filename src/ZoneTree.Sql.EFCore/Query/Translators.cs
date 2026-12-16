@@ -26,17 +26,47 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
         if (member.DeclaringType == typeof(string) && member.Name == nameof(string.Length))
             return Call("length", typeof(int), instance!);
 
-        if (member.DeclaringType != typeof(DateOnly) && member.DeclaringType != typeof(TimeOnly) &&
+        if (member.DeclaringType == typeof(DateTimeOffset) && instance != null)
+        {
+            if (member.Name is "UtcDateTime" or "UtcTicks")
+            {
+                var utc = sql.Convert(instance, typeof(DateTime));
+                return member.Name == "UtcTicks" ? sql.Convert(utc, typeof(long)) : utc;
+            }
+            var text = sql.Convert(instance, typeof(string));
+            var clock = Call("substr", typeof(string), text, sql.Constant(1),
+                sql.Subtract(Call("length", typeof(int), text), sql.Constant(6)));
+            instance = sql.Convert(clock, typeof(DateTime));
+            if (member.Name == nameof(DateTimeOffset.DateTime)) return instance;
+        }
+        else if (member.DeclaringType == typeof(TimeSpan) && member.Name == nameof(TimeSpan.Ticks))
+            return sql.Convert(instance!, typeof(long));
+        else if (member.DeclaringType != typeof(DateOnly) && member.DeclaringType != typeof(TimeOnly) &&
             member.DeclaringType != typeof(DateTime)) return null;
 
         if (instance == null)
             return member.Name switch
             {
-                nameof(DateTime.UtcNow) => Call("datetime", returnType, sql.Constant("now")),
-                nameof(DateTime.Now) => Call("datetime", returnType, sql.Constant("now"), sql.Constant("localtime")),
-                nameof(DateTime.Today) => Call("date", returnType, sql.Constant("now"), sql.Constant("localtime")),
+                nameof(DateTime.UtcNow) => sql.Convert(Call("datetime", typeof(string), sql.Constant("now"), sql.Constant("subsec")), returnType),
+                nameof(DateTime.Now) => sql.Convert(Call("datetime", typeof(string), sql.Constant("now"), sql.Constant("localtime"), sql.Constant("subsec")), returnType),
+                nameof(DateTime.Today) => sql.Convert(Call("date", typeof(string), sql.Constant("now"), sql.Constant("localtime")), returnType),
                 _ => null
             };
+
+        // An explicit INTEGER cast returns the engine's exact day number
+        // or 100 ns ticks. Text date functions only expose milliseconds.
+        if (member.Name is "Ticks" or "DayNumber") return sql.Convert(instance, returnType);
+        if (member.Name is "Millisecond" or "Microsecond" or "Nanosecond")
+        {
+            var ticks = sql.Convert(instance, typeof(long));
+            var part = member.Name switch
+            {
+                "Millisecond" => sql.Divide(ticks, sql.Constant(TimeSpan.TicksPerMillisecond)),
+                "Microsecond" => sql.Divide(ticks, sql.Constant(TimeSpan.TicksPerMicrosecond)),
+                _ => sql.Multiply(sql.Modulo(ticks, sql.Constant(10L)), sql.Constant(100L))
+            };
+            return sql.Convert(sql.Modulo(part, sql.Constant(1000L)), typeof(int));
+        }
 
         var format = member.Name switch
         {
@@ -46,19 +76,35 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
         };
         if (format != null)
             return sql.Convert(Call("strftime", typeof(string), sql.Constant(format), instance), returnType);
-        if (member.Name == nameof(DateTime.Millisecond))
-            return sql.Convert(Call("substr", typeof(string),
-                Call("strftime", typeof(string), sql.Constant("%f"), instance), sql.Constant(4)), typeof(int));
-        return member.Name == nameof(DateTime.Date) ? Call("date", returnType, instance) : null;
+        return member.Name == nameof(DateTime.Date)
+            ? sql.Convert(Call("date", typeof(string), instance), returnType) : null;
     }
 
     public SqlExpression? Translate(SqlExpression? instance, MethodInfo method, IReadOnlyList<SqlExpression> args,
         IDiagnosticsLogger<DbLoggerCategory.Query> logger)
     {
         var type = method.ReturnType;
+        if (method.DeclaringType == typeof(ZoneTreeDbFunctionsExtensions))
+        {
+            var function = method.Name switch
+            {
+                nameof(ZoneTreeDbFunctionsExtensions.JsonExtract) => "json_extract",
+                nameof(ZoneTreeDbFunctionsExtensions.JsonType) => "json_type",
+                nameof(ZoneTreeDbFunctionsExtensions.JsonArrayLength) => "json_array_length",
+                nameof(ZoneTreeDbFunctionsExtensions.JsonValid) => "json_valid",
+                nameof(ZoneTreeDbFunctionsExtensions.JsonPatch) => "json_patch",
+                _ => null
+            };
+            return function == null ? null : sql.Function(function, args.Skip(1), true,
+                args.Skip(1).Select(_ => false), Nullable.GetUnderlyingType(type) ?? type);
+        }
+        if (method.DeclaringType == typeof(Enumerable) && method.Name == nameof(Enumerable.SequenceEqual)
+            && args.Count == 2 && args.All(a => a.Type == typeof(byte[]) && a.TypeMapping?.ElementTypeMapping == null))
+            return sql.Equal(args[0], args[1]);
         if (method.DeclaringType == typeof(Math) || method.DeclaringType == typeof(MathF) ||
             method.DeclaringType == typeof(decimal))
         {
+            if (method.Name == "Round") return Round(method, args);
             var name = method.Name switch
             {
                 "Abs" => "abs", "Ceiling" => "ceil", "Floor" => "floor", "Truncate" => "trunc",
@@ -81,7 +127,7 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
         if (method.DeclaringType == typeof(DateOnly) && method.Name == nameof(DateOnly.FromDateTime))
             return sql.Convert(Call("date", typeof(string), args[0]), type);
         if (method.DeclaringType == typeof(TimeOnly) && method.Name == nameof(TimeOnly.FromDateTime))
-            return sql.Convert(Call("time", typeof(string), args[0], sql.Constant("subsec")), type);
+            return WithFraction(Call("time", typeof(string), args[0]), sql.Convert(args[0], typeof(long)), type);
         if (instance != null && method.DeclaringType == typeof(TimeOnly) && method.Name == nameof(TimeOnly.IsBetween))
         {
             var afterStart = sql.GreaterThanOrEqual(instance, args[0]);
@@ -143,22 +189,97 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
         };
     }
 
+    private SqlExpression? Round(MethodInfo method, IReadOnlyList<SqlExpression> args)
+    {
+        var type = method.ReturnType;
+        var hasMode = method.GetParameters()[^1].ParameterType == typeof(MidpointRounding);
+        var mode = MidpointRounding.ToEven;
+        if (hasMode)
+        {
+            if (args[^1] is not SqlConstantExpression { Value: MidpointRounding m }) return null;
+            mode = m;
+        }
+        var digits = args.Count - (hasMode ? 1 : 0) == 1 ? sql.Constant(0) : args[1];
+        var limit = type == typeof(decimal) ? 28 : type == typeof(float) ? 6 : 15;
+        if (digits is not SqlConstantExpression { Value: int places } || places < 0 || places > limit) return null;
+        var rounded = Call("round", type, args[0], digits);
+        if (mode == MidpointRounding.AwayFromZero) return rounded;
+        if (mode != MidpointRounding.ToEven) return null;
+
+        // Native round breaks ties away from zero. A signed remainder of
+        // +/- half a unit modulo two units is exactly a tie with an even
+        // neighbor towards zero. Avoid scaling large decimals past MaxValue.
+        SqlExpression remainder, half, even;
+        if (type == typeof(decimal))
+        {
+            if (places == 28) return rounded;
+            var unit = new decimal(1, 0, 0, false, (byte)places);
+            remainder = sql.Modulo(args[0], sql.Convert(sql.Constant(unit * 2), type));
+            half = sql.Convert(sql.Constant(unit / 2), type);
+            even = sql.Subtract(args[0], remainder);
+        }
+        else
+        {
+            var factor = sql.Constant(Math.Pow(10, places));
+            var scaled = sql.Multiply(args[0], factor);
+            // SQL % truncates real operands to integers.
+            var pairs = Call("trunc", type, sql.Divide(scaled, sql.Constant(2d)));
+            remainder = sql.Subtract(scaled, sql.Multiply(pairs, sql.Constant(2d)));
+            half = sql.Constant(0.5d);
+            even = sql.Divide(sql.Subtract(scaled, remainder), factor);
+        }
+        var tie = sql.Equal(Call("abs", type, remainder), half);
+        return sql.Case([new CaseWhenClause(tie, even)], rounded);
+    }
+
+    private SqlExpression WithFraction(SqlExpression whole, SqlExpression ticks, Type type)
+    {
+        var fraction = sql.Modulo(ticks, sql.Constant(TimeSpan.TicksPerSecond));
+        var suffix = Call("printf", typeof(string), sql.Constant(".%07d"), fraction);
+        return sql.Convert(sql.Add(whole, suffix), type);
+    }
+
     private SqlExpression? TranslateAddition(SqlExpression instance, SqlExpression amount, Type type, string method)
     {
-        var unit = method switch
+        if (type != typeof(DateOnly) && method is not ("AddYears" or "AddMonths"))
         {
-            "AddYears" => " years", "AddMonths" => " months", "AddDays" => " days",
-            "AddHours" => " hours", "AddMinutes" => " minutes", "AddSeconds" => " seconds",
-            "AddMilliseconds" => " seconds", _ => null
-        };
+            var scale = method switch
+            {
+                "AddDays" => TimeSpan.TicksPerDay, "AddHours" => TimeSpan.TicksPerHour,
+                "AddMinutes" => TimeSpan.TicksPerMinute, "AddSeconds" => TimeSpan.TicksPerSecond,
+                "AddMilliseconds" => TimeSpan.TicksPerMillisecond, "AddMicroseconds" => TimeSpan.TicksPerMicrosecond,
+                "AddTicks" or "Add" when amount.Type == typeof(long) || amount.Type == typeof(TimeSpan) => 1L,
+                _ => 0L
+            };
+            if (scale == 0) return null;
+            var delta = scale == 1 ? sql.Convert(amount, typeof(long))
+                : sql.Convert(sql.Multiply(amount, sql.Constant((double)scale)), typeof(long));
+            SqlExpression ticks = sql.Add(sql.Convert(instance, typeof(long)), delta);
+            if (type == typeof(TimeOnly))
+            {
+                var day = sql.Constant(TimeSpan.TicksPerDay);
+                ticks = sql.Modulo(sql.Add(sql.Modulo(ticks, day), day), day);
+            }
+            var seconds = sql.Divide(ticks, sql.Constant(TimeSpan.TicksPerSecond));
+            var unix = type == typeof(TimeOnly) ? seconds :
+                sql.Subtract(seconds, sql.Constant(DateTime.UnixEpoch.Ticks / TimeSpan.TicksPerSecond));
+            var clock = Call(type == typeof(TimeOnly) ? "time" : "datetime", typeof(string), unix, sql.Constant("unixepoch"));
+            return WithFraction(clock, ticks, type);
+        }
+
+        var unit = method switch { "AddYears" => " years", "AddMonths" => " months", "AddDays" => " days", _ => null };
         if (unit == null) return null;
-        if (method == "AddMilliseconds") amount = sql.Divide(amount, sql.Constant(1000d));
         var modifier = sql.Add(sql.Convert(amount, typeof(string)), sql.Constant(unit));
-        // Clamp month-end dates as in .NET. Preserve milliseconds for clock values.
-        var function = type == typeof(DateOnly) ? "date" : type == typeof(TimeOnly) ? "time" : "datetime";
-        var value = type == typeof(DateOnly)
-            ? Call(function, typeof(string), instance, modifier, sql.Constant("floor"))
-            : Call(function, typeof(string), instance, modifier, sql.Constant("floor"), sql.Constant("subsec"));
-        return sql.Convert(value, type);
+        var function = type == typeof(DateOnly) ? "date" : "datetime";
+        SqlExpression value = Call(function, typeof(string), instance, modifier);
+        if (method is "AddMonths" or "AddYears")
+        {
+            // Earlier drivers clamp by default and return NULL for the floor modifier.
+            var clamped = sql.Function(function, [instance, modifier, sql.Constant("floor")],
+                nullable: true, [false, false, false], typeof(string));
+            value = sql.Coalesce(clamped, value);
+        }
+        return type == typeof(DateOnly) ? sql.Convert(value, type)
+            : WithFraction(value, sql.Convert(instance, typeof(long)), type);
     }
 }

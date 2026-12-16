@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../Lookup.props" />
+  <ItemGroup>
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" Condition="'$(EFCoreMajor)' == '11'" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" Condition="'$(EFCoreMajor)' == '10'" />
+  </ItemGroup>
+</Project>

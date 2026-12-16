@@ -47,10 +47,13 @@ public sealed class ChangeMigration : Migration
 public sealed class Document
 {
     public int Id { get; set; }
+    public List<Details> History { get; set; } = [];
     public Details Info { get; set; } = new();
     public string? ExtraJson { get; set; }
     public TimeSpan Interval { get; set; }
     public DateTimeOffset Event { get; set; }
+    public List<int> Scores { get; set; } = [];
+    public string[] Tags { get; set; } = [];
     public ulong Big { get; set; }
 }
 
@@ -67,6 +70,7 @@ public sealed class DocumentContext(DbContextOptions<DocumentContext> options) :
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
+        builder.Entity<Document>().OwnsMany(x => x.History, owned => owned.ToJson());
         builder.Entity<Document>().OwnsOne(x => x.Info, owned => owned.ToJson());
         builder.Entity<Document>().Property(x => x.ExtraJson).HasColumnType("JSON");
     }

@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore.Storage.Json;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace ZoneTree.Sql.EFCore;
@@ -15,24 +16,31 @@ internal sealed class ZoneTreeTypeMappingSource(TypeMappingSourceDependencies de
         [typeof(sbyte)] = new SByteTypeMapping("INTEGER"),
         [typeof(ushort)] = new UShortTypeMapping("INTEGER"),
         [typeof(uint)] = new UIntTypeMapping("INTEGER"),
-        [typeof(ulong)] = (RelationalTypeMapping)new DecimalTypeMapping("DECIMAL(20,0)")
-            .WithComposedConverter(new ValueConverter<ulong, decimal>(v => v, v => checked((ulong)v))),
+        [typeof(ulong)] = Converted(new DecimalTypeMapping("DECIMAL(20,0)"),
+            new ValueConverter<ulong, decimal>(v => v, v => checked((ulong)v))),
         [typeof(bool)] = new BoolTypeMapping("BOOLEAN"),
         [typeof(decimal)] = new DecimalTypeMapping("DECIMAL"),
         [typeof(double)] = new DoubleTypeMapping("REAL"),
         [typeof(float)] = new FloatTypeMapping("REAL"),
         [typeof(string)] = new StringTypeMapping("TEXT", DbType.String),
         [typeof(char)] = new CharTypeMapping("TEXT"),
-        [typeof(byte[])] = new ByteArrayTypeMapping("BLOB"),
+        [typeof(byte[])] = new Blob(),
         [typeof(Guid)] = new GuidTypeMapping("UUID"),
         [typeof(DateTime)] = new Timestamp(),
         [typeof(DateOnly)] = new Date(),
         [typeof(TimeOnly)] = new Time(),
-        [typeof(TimeSpan)] = (RelationalTypeMapping)new LongTypeMapping("INTEGER")
-            .WithComposedConverter(new TimeSpanToTicksConverter()),
-        [typeof(DateTimeOffset)] = (RelationalTypeMapping)new StringTypeMapping("TEXT", DbType.String)
-            .WithComposedConverter(new DateTimeOffsetToStringConverter())
+        [typeof(TimeSpan)] = Converted(new LongTypeMapping("INTEGER"), new TimeSpanToTicksConverter()),
+        [typeof(DateTimeOffset)] = Converted(new StringTypeMapping("TEXT", DbType.String),
+            new DateTimeOffsetToStringConverter())
     };
+
+    // Provide the closed generic JSON adapter up front. Asking EF to create
+    // it reflectively during provider initialization fails under Native AOT.
+    private static RelationalTypeMapping Converted<TModel, TProvider>(RelationalTypeMapping mapping,
+        ValueConverter<TModel, TProvider> converter)
+        => (RelationalTypeMapping)mapping.WithComposedConverter(converter,
+            jsonValueReaderWriter: new JsonConvertedValueReaderWriter<TModel, TProvider>(
+                (JsonValueReaderWriter<TProvider>)mapping.JsonValueReaderWriter!, converter));
 
     protected override RelationalTypeMapping? FindMapping(in RelationalTypeMappingInfo info)
     {
@@ -61,6 +69,14 @@ internal sealed class ZoneTreeTypeMappingSource(TypeMappingSourceDependencies de
                 precision: precision, scale: info.Scale ?? 0);
 
         return mapping.WithTypeMappingInfo(info);
+    }
+
+    private sealed class Blob : ByteArrayTypeMapping
+    {
+        public Blob() : base("BLOB") { }
+        private Blob(RelationalTypeMappingParameters p) : base(p) { }
+        protected override RelationalTypeMapping Clone(RelationalTypeMappingParameters p) => new Blob(p);
+        protected override string GenerateNonNullSqlLiteral(object value) => $"X'{Convert.ToHexString((byte[])value)}'";
     }
 
     private sealed class Timestamp : DateTimeTypeMapping

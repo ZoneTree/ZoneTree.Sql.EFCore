@@ -55,6 +55,13 @@ internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies d
     {
         private IReadOnlyModificationCommand? _pending;
         private int _statements;
+        private List<WriteBoundary>? _boundaries;
+
+        private void BeginStatement()
+        {
+            if (_statements++ > 0)
+                (_boundaries ??= []).Add(new WriteBoundary(SqlBuilder.Length, RelationalCommandBuilder.Parameters.Count));
+        }
         private bool _orderedParameters = true;
         private List<IColumnModification>? _writes;
 
@@ -77,7 +84,7 @@ internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies d
             {
                 if (_pending != null && !SameColumns(_pending, command)) FinishInsert();
                 var returning = writes.Count != command.ColumnModifications.Count;
-                if (_pending == null) ++_statements;
+                if (_pending == null) BeginStatement();
                 else if (returning) ResultSetMappings[^1] = ResultSetMapping.NotLastInResultSet;
                 generator.AppendInsertRow(SqlBuilder, command, writes, _pending == null);
                 _pending = command;
@@ -87,7 +94,7 @@ internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies d
                 return;
             }
             FinishInsert();
-            ++_statements;
+            BeginStatement();
             base.AddCommand(command);
         }
 
@@ -156,10 +163,11 @@ internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies d
             var insert = _pending != null;
             FinishInsert();
             base.Complete(moreBatchesExpected);
-            if (_statements == 1 && StoreCommand!.RelationalCommand is ZoneTreeCommand command)
+            if (StoreCommand!.RelationalCommand is ZoneTreeCommand command)
             {
-                command.SingleWrite = true;
-                command.BindByOrdinal = insert && _orderedParameters;
+                command.IsWrite = true;
+                command.Boundaries = _boundaries;
+                command.BindByOrdinal = _statements == 1 && insert && _orderedParameters;
             }
         }
 
@@ -167,15 +175,22 @@ internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies d
         // when there are no generated values or concurrency results to read.
         protected override void Consume(RelationalDataReader reader)
         {
-            if (reader.DbDataReader is NativeReader native && ResultSetMappings[0] == ResultSetMapping.NoResults)
-                native.Read();
+            if (reader.DbDataReader is NativeReader native)
+            {
+                if (_statements > 1) native.NextResult();
+                else if (ResultSetMappings[0] == ResultSetMapping.NoResults) native.Read();
+            }
             base.Consume(reader);
         }
 
         protected override async Task ConsumeAsync(RelationalDataReader reader, CancellationToken cancellationToken = default)
         {
-            if (reader.DbDataReader is NativeReader native && ResultSetMappings[0] == ResultSetMapping.NoResults)
-                await native.ReadAsync(cancellationToken).ConfigureAwait(false);
+            if (reader.DbDataReader is NativeReader native)
+            {
+                if (_statements > 1) await native.NextResultAsync(cancellationToken).ConfigureAwait(false);
+                else if (ResultSetMappings[0] == ResultSetMapping.NoResults)
+                    await native.ReadAsync(cancellationToken).ConfigureAwait(false);
+            }
             await base.ConsumeAsync(reader, cancellationToken).ConfigureAwait(false);
         }
     }

@@ -1,11 +1,12 @@
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using ZoneTree.Sql.Types;
 
 namespace ZoneTree.Sql.EFCore;
 
 // EF's compiled shaper consumes a DbDataReader. This adapter owns one leased
-// statement for the lifetime of a single generated LINQ result set.
+// statement at a time for a generated LINQ query or write batch.
 internal abstract class NativeReader : DbDataReader
 {
     private bool _closed;
@@ -13,7 +14,7 @@ internal abstract class NativeReader : DbDataReader
     private bool _finished;
     private bool _pending;
 
-    // Only the terminal path owns a reader that cannot escape to an EF caller.
+    // Reuse is limited to provider-owned readers that never escape as DbDataReader.
     internal void Reopen(DbConnection connection, string sql, TimeSpan timeout)
     {
         Acquire(connection, sql, timeout);
@@ -23,6 +24,7 @@ internal abstract class NativeReader : DbDataReader
     protected abstract void Acquire(DbConnection connection, string sql, TimeSpan timeout);
     internal abstract void Bind(string name, object? value);
     internal abstract void Bind(int ordinal, object? value);
+    internal abstract void BindInteger(int ordinal, long value);
     protected abstract bool Step();
     protected abstract ValueTask<bool> StepAsync(CancellationToken token);
     protected abstract ValueTask ReleaseAsync();
@@ -45,7 +47,10 @@ internal abstract class NativeReader : DbDataReader
     }
     public sealed override int RecordsAffected => -1;
     public sealed override int Depth => 0;
-    public sealed override bool NextResult() => false;
+    internal virtual void EnableBatch() => throw new NotSupportedException();
+
+    protected void ResetResult() => _pending = _finished = _hasRows = false;
+    public override bool NextResult() => false;
 
     private bool Moved(bool result)
     {
@@ -102,6 +107,7 @@ internal abstract class NativeReader : DbDataReader
         throw new IndexOutOfRangeException(name);
     }
 
+    [return: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.PublicProperties)]
     public sealed override Type GetFieldType(int ordinal) => ColumnType(ordinal) switch
     {
         SqlType.Integer => typeof(long), SqlType.Real => typeof(double), SqlType.Text => typeof(string),

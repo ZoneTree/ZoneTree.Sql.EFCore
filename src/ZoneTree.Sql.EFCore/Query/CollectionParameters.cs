@@ -39,10 +39,10 @@ internal sealed class ProcessorFactory(RelationalParameterBasedSqlProcessorDepen
         }
 
         private static bool IsNativeList(Type type, Type element)
-            => (element == typeof(int) || element == typeof(long) || element == typeof(short)
-                || element == typeof(uint) || element == typeof(ushort) || element == typeof(bool)
-                || element == typeof(Guid) || element == typeof(decimal) || element == typeof(DateOnly)
-                || element == typeof(TimeOnly) || element == typeof(DateTime))
-                && typeof(IReadOnlyList<>).MakeGenericType(element).IsAssignableFrom(type);
+        {
+            bool Is<T>() => element == typeof(T) && typeof(IReadOnlyList<T>).IsAssignableFrom(type);
+            return Is<int>() || Is<long>() || Is<short>() || Is<uint>() || Is<ushort>() || Is<bool>() ||
+                Is<Guid>() || Is<decimal>() || Is<DateOnly>() || Is<TimeOnly>() || Is<DateTime>();
+        }
     }
 }

@@ -3,6 +3,7 @@
     <IsPackable>true</IsPackable>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Entity Framework Core relational provider for ZoneTree.Sql.</Description>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackLookupGenerator</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
@@ -10,5 +11,16 @@
     <PackageReference Include="ZoneTree.Sql" Version="$(ZoneTreeSqlVersion)" Condition="'$(ZoneTreeSqlRoot)' == ''" />
     <ProjectReference Include="$(ZoneTreeSqlRoot)/ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj" Condition="'$(ZoneTreeSqlRoot)' != ''" />
     <InternalsVisibleTo Include="ZoneTree.Sql.EFCore.Server" />
+    <ProjectReference Include="../ZoneTree.Sql.EFCore.Generators/ZoneTree.Sql.EFCore.Generators.csproj"
+                      ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
+  <Target Name="PackLookupGenerator">
+    <MSBuild Projects="../ZoneTree.Sql.EFCore.Generators/ZoneTree.Sql.EFCore.Generators.csproj"
+             Targets="GetTargetPath" RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained;PublishAot">
+      <Output TaskParameter="TargetOutputs" ItemName="_GeneratorAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_GeneratorAssembly)" PackagePath="analyzers/dotnet/cs" />
+    </ItemGroup>
+  </Target>
 </Project>

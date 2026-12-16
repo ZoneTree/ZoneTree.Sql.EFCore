@@ -26,6 +26,9 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
         if (model == null || options.HasFlag(MigrationsSqlGenerationOptions.NoTransactions))
             throw new NotSupportedException("A table rebuild requires a target model and transactional migrations.");
 
+        if (options.HasFlag(MigrationsSqlGenerationOptions.Script))
+            throw new NotSupportedException("A table rebuild needs live catalog checks. Apply it with Database.Migrate or supply explicit migration SQL.");
+
         var results = new List<MigrationCommand>();
         var pending = new List<MigrationOperation>();
         var rebuilt = new HashSet<string>();
@@ -52,8 +55,7 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
 
             results.AddRange(base.Generate(pending, model, options));
             pending.Clear();
-            if (!options.HasFlag(MigrationsSqlGenerationOptions.Script))
-                results.Add(new RebuildCheck(Dependencies, table, changes));
+            results.Add(new RebuildCheck(Dependencies, table, changes));
             results.AddRange(base.Generate(Rebuild(table, changes), model, options));
         }
         results.AddRange(base.Generate(pending, model, options));

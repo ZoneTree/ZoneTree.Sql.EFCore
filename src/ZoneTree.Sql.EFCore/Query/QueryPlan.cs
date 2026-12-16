@@ -31,14 +31,14 @@ internal sealed class QueryPlan(SelectExpression select, RelationalParameterBase
         return command;
     }
 
-    public ZoneTreeCommand? GetNativeCommand(RelationalQueryContext context)
-    {
-        if (context.Connection is not ZoneTreeConnection { Options.NativeQueries: true }
-            || context.ExecutionStrategy is not NonRetryingExecutionStrategy
-            || ZoneTreeCommand.NeedsDiagnostics(context.CommandLogger)) return null;
+    internal static bool CanExecuteDirectly(RelationalQueryContext context)
+        => context.Connection is ZoneTreeConnection { Options.NativeQueries: true }
+            && context.ExecutionStrategy is NonRetryingExecutionStrategy
+            && !ZoneTreeCommand.NeedsDiagnostics(context.CommandLogger);
 
-        return Resolve(context.Parameters) is ZoneTreeCommand { CanBind: true } command ? command : null;
-    }
+    public ZoneTreeCommand? GetNativeCommand(RelationalQueryContext context)
+        => CanExecuteDirectly(context) && Resolve(context.Parameters) is ZoneTreeCommand { CanBind: true } command
+            ? command : null;
 
     private sealed class Entry(IRelationalCommandTemplate command, Dictionary<string, object?> parameters)
     {

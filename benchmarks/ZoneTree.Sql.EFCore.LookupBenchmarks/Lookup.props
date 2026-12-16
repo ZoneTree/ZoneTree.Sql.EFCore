@@ -1,0 +1,22 @@
+<Project>
+  <PropertyGroup>
+    <RootNamespace>ZoneTree.Sql.EFCore.LookupBenchmarks</RootNamespace>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);Microsoft.EntityFrameworkCore.GeneratedInterceptors</InterceptorsNamespaces>
+    <!-- EF 11 generates in a portable inner build and consumes the file list
+         in a RID-specific outer build. Both must read the same manifest. -->
+    <EFGeneratedSourcesPublishFile>$(BaseIntermediateOutputPath)$(Configuration).$(TargetFramework).EFGeneratedSources.Publish.txt</EFGeneratedSourcesPublishFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(LookupMode)' == 'Compiled'">
+    <PublishAot>false</PublishAot>
+    <EFScaffoldModelStage>disabled</EFScaffoldModelStage>
+    <EFPrecompileQueriesStage>disabled</EFPrecompileQueriesStage>
+    <DefineConstants>$(DefineConstants);COMPILED_LOOKUP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)Lookup.cs" Link="Lookup.cs" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="$(EFCoreVersion)" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Tasks" Version="$(EFCoreVersion)" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

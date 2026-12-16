@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/ZoneTree.Sql.EFCore/ZoneTree.Sql.EFCore.csproj" />
+    <Project Path="src/ZoneTree.Sql.EFCore.Generators/ZoneTree.Sql.EFCore.Generators.csproj" />
     <Project Path="src/ZoneTree.Sql.EFCore.Server/ZoneTree.Sql.EFCore.Server.csproj" />
   </Folder>
   <Folder Name="/tests/">

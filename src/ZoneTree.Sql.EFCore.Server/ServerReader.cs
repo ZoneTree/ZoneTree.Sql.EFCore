@@ -21,8 +21,28 @@ internal sealed class ServerReader : NativeReader
 
     internal override void Bind(string name, object? value) => _statement.Bind(name, value);
     internal override void Bind(int ordinal, object? value) => _statement.Bind(ordinal, value);
-    protected override bool Step() => _statement.Step();
-    protected override ValueTask<bool> StepAsync(CancellationToken token) => _statement.StepAsync(token);
+    internal override void BindInteger(int ordinal, long value) => _statement.Bind(ordinal, value);
+    private bool _batch;
+
+    internal override void EnableBatch() => _batch = true;
+
+    protected override bool Step() => _batch
+        ? _statement.ReadResultAsync().AsTask().GetAwaiter().GetResult() : _statement.Step();
+
+    protected override ValueTask<bool> StepAsync(CancellationToken token)
+        => _batch ? _statement.ReadResultAsync(token) : _statement.StepAsync(token);
+
+    public override bool NextResult() => _batch && NextResultAsync(default).GetAwaiter().GetResult();
+
+    public override async Task<bool> NextResultAsync(CancellationToken cancellationToken)
+    {
+        if (!_batch || IsClosed) return false;
+        ResetResult();
+        while (await _statement.NextResultAsync(cancellationToken).ConfigureAwait(false))
+            if (_statement.ColumnCount != 0) return true;
+        return false;
+    }
+
     protected override ValueTask ReleaseAsync()
     {
         var lease = _lease;

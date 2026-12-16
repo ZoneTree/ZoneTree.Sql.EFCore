@@ -73,6 +73,81 @@ if (Environment.GetEnvironmentVariable("POSTGRES_BENCHMARK_DATABASE") is { } pos
     Writes("PostgreSQL EF", context);
 }
 
+var workerOption = args.SingleOrDefault(a => a.StartsWith("--concurrency=", StringComparison.Ordinal));
+if (args.Contains("--persistent") || workerOption != null)
+{
+    var workers = workerOption == null ? 1 : int.Parse(workerOption.Split('=')[1]);
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(workers);
+    var persistent = args.Contains("--persistent");
+    var directory = Directory.CreateTempSubdirectory("zonetree-benchmark-");
+    try
+    {
+        var path = Path.Combine(directory.FullName, "local");
+        var settings = persistent ? $"Data Source={path};Pooling=false" :
+            $"Data Source={Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var shared = new ZoneTreeSqlConnection(settings);
+        await shared.OpenAsync();
+        await ConcurrentLookups("embedded", workers, persistent,
+            new DbContextOptionsBuilder<Catalog>().UseZoneTreeSql(settings).Options);
+        if (args.Contains("--server"))
+        {
+            using var store = persistent ? ZoneTreeSqlDatabase.Open(Path.Combine(directory.FullName, "remote"))
+                : ZoneTreeSqlDatabase.OpenInMemory();
+            var config = new ZoneTreeSqlServerOptions();
+            config.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 0));
+            config.Databases["main"] = store;
+            await using var server = await ZoneTreeSqlServer.StartAsync(config);
+            var port = ((IPEndPoint)server.LocalEndPoints[0]).Port;
+            var remoteSettings = $"Server=127.0.0.1;Port={port};Database=main;Max Sessions={workers}";
+            try
+            {
+                await ConcurrentLookups("loopback", workers, persistent,
+                    new DbContextOptionsBuilder<Catalog>().UseZoneTreeSqlServer(remoteSettings).Options);
+            }
+            finally
+            {
+                using var connection = new ZoneTreeSqlClientConnection(remoteSettings);
+                ZoneTreeSqlClientConnection.ClearPool(connection);
+            }
+        }
+    }
+    finally { directory.Delete(recursive: true); }
+}
+
+async Task ConcurrentLookups(string label, int workers, bool persistent, DbContextOptions<Catalog> options)
+{
+    using (var setup = new Catalog(options)) Seed(setup);
+    var lookup = EF.CompileQuery((Catalog db, int id) => db.Items.Where(p => p.Id == id).Select(p => p.Score).Single());
+    var times = new long[checked(workers * iterations)];
+    using var start = new Barrier(workers);
+    var tasks = Enumerable.Range(0, workers).Select(worker => Task.Factory.StartNew(() =>
+    {
+        using var db = new Catalog(options);
+        db.Database.OpenConnection();
+        for (int i = 0; i < 100; ++i) lookup(db, i + 1);
+        if (!start.SignalAndWait(TimeSpan.FromSeconds(30))) throw new TimeoutException("Worker warm-up timed out.");
+        var begin = Stopwatch.GetTimestamp();
+        long sum = 0;
+        for (var i = 0; i < iterations; ++i)
+        {
+            var id = 1 + (i + worker * 17) % 1000;
+            var before = Stopwatch.GetTimestamp();
+            var score = lookup(db, id);
+            times[worker * iterations + i] = Stopwatch.GetTimestamp() - before;
+            if (score != 2 * id) throw new InvalidOperationException($"Unexpected score for {id}.");
+            sum += score;
+        }
+        return (begin, end: Stopwatch.GetTimestamp(), sum);
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+    var runs = await Task.WhenAll(tasks);
+    var elapsed = Stopwatch.GetElapsedTime(runs.Min(r => r.begin), runs.Max(r => r.end));
+    Array.Sort(times);
+    double Percentile(double p) => times[(int)Math.Ceiling(p * times.Length) - 1] * 1e9 / Stopwatch.Frequency;
+    Console.WriteLine($"{label} {(persistent ? "disk" : "memory")} {workers} workers, " +
+        $"{times.Length / elapsed.TotalSeconds:N0} lookups/s, p50 {Percentile(.5):F0} ns, " +
+        $"p99 {Percentile(.99):F0} ns, checksum {runs.Sum(r => r.sum)}");
+}
+
 async Task MeasureServer(string connectionString)
 {
     await using var remote = new ZoneTreeSqlClientConnection(connectionString);
@@ -126,6 +201,20 @@ void Writes(string label, Catalog db)
             db.ChangeTracker.Clear();
             for (int j = 0; j < size; j++) db.Add(new Item { Id = ++next, Score = 2 * next });
             return db.SaveChanges();
+        });
+    }
+    if (args.Contains("--mixed"))
+    {
+        Run(label + " mixed x11", Math.Clamp(iterations / 100, 5, 100), _ =>
+        {
+            db.ChangeTracker.Clear();
+            for (int i = 1; i <= 10; ++i)
+                db.Update(new Item { Id = i, Score = 2 * i });
+            var added = new GeneratedItem { Score = 1 };
+            db.Add(added);
+            int saved = db.SaveChanges();
+            if (saved != 11 || added.Id == 0) throw new InvalidOperationException("Incomplete mixed batch.");
+            return saved;
         });
     }
     if (args.Contains("--generated"))

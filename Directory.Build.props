@@ -5,7 +5,7 @@
     <EFCoreVersion Condition="'$(EFCoreMajor)' == '11'">11.0.1</EFCoreVersion>
     <EFCoreVersion Condition="'$(EFCoreMajor)' == '10'">10.0.16</EFCoreVersion>
     <ZoneTreeSqlVersion>1.0.7</ZoneTreeSqlVersion>
-    <Version>$(EFCoreMajor).0.0-preview.2</Version>
+    <Version>$(EFCoreMajor).0.0-preview.3</Version>
     <LangVersion>15.0</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

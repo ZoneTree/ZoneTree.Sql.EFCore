@@ -1,14 +1,15 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace ZoneTree.Sql.EFCore;
 
-internal sealed class ZoneTreeQueryGeneratorFactory(QuerySqlGeneratorDependencies dependencies) : IQuerySqlGeneratorFactory
+internal sealed class ZoneTreeQueryGeneratorFactory(QuerySqlGeneratorDependencies dependencies, IRelationalTypeMappingSource mappings) : IQuerySqlGeneratorFactory
 {
-    public QuerySqlGenerator Create() => new ZoneTreeQueryGenerator(dependencies);
+    public QuerySqlGenerator Create() => new ZoneTreeQueryGenerator(dependencies, mappings.GetMapping(typeof(DateTime)));
 }
 
-internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies dependencies) : QuerySqlGenerator(dependencies)
+internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies dependencies, RelationalTypeMapping timestamp) : QuerySqlGenerator(dependencies)
 {
     private readonly HashSet<string> _parameters = [];
 
@@ -24,10 +25,37 @@ internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies depen
         return parameter;
     }
 
+    // CAST parses the original offset and seven fractional digits into UTC
+    // ticks. Apply it only to comparisons, preserving the offset on reads.
+    private SqlExpression Instant(SqlExpression value)
+        => value.TypeMapping?.Converter is DateTimeOffsetToStringConverter
+                ? new SqlUnaryExpression(ExpressionType.Convert, value, typeof(DateTime), timestamp)
+                : value;
+
+    protected override Expression VisitSqlBinary(SqlBinaryExpression expression)
+        => base.VisitSqlBinary(expression.OperatorType is ExpressionType.Equal or ExpressionType.NotEqual
+            or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+            or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual
+                ? expression.Update(Instant(expression.Left), Instant(expression.Right))
+                : expression);
+
+    protected override Expression VisitOrdering(OrderingExpression ordering)
+        => base.VisitOrdering(ordering.Update(Instant(ordering.Expression)));
+
     protected override void GenerateIn(InExpression expression, bool negated)
     {
         if (expression.ValuesParameter == null)
         {
+            var item = Instant(expression.Item);
+            if (item != expression.Item)
+            {
+                if (expression.Values != null)
+                    expression = expression.Update(item, expression.Values.Select(Instant).ToArray());
+                else if (expression.Subquery is { Projection: [var projection] } select)
+                    expression = expression.Update(item, select.Update(select.Tables, select.Predicate,
+                        select.GroupBy, select.Having, [projection.Update(Instant(projection.Expression))],
+                        select.Orderings, select.Offset, select.Limit));
+            }
             base.GenerateIn(expression, negated);
             return;
         }

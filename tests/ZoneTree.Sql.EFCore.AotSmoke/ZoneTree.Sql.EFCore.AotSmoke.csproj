@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);Microsoft.EntityFrameworkCore.GeneratedInterceptors</InterceptorsNamespaces>
+    <!-- EF 11 generates in a portable inner build and consumes the file list
+         in a RID-specific outer build. Both must read the same manifest. -->
+    <EFGeneratedSourcesPublishFile>$(BaseIntermediateOutputPath)$(Configuration).$(TargetFramework).EFGeneratedSources.Publish.txt</EFGeneratedSourcesPublishFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/ZoneTree.Sql.EFCore.Generators/ZoneTree.Sql.EFCore.Generators.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/ZoneTree.Sql.EFCore.Server/ZoneTree.Sql.EFCore.Server.csproj" />
+    <PackageReference Include="ZoneTree.Sql.Server" Version="$(ZoneTreeSqlVersion)" Condition="'$(ZoneTreeSqlRoot)' == ''" />
+    <ProjectReference Include="$(ZoneTreeSqlRoot)/ZoneTree.Sql.Server/src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj" Condition="'$(ZoneTreeSqlRoot)' != ''" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="$(EFCoreVersion)" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Tasks" Version="$(EFCoreVersion)" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
