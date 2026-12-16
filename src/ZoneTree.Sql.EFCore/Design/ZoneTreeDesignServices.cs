@@ -20,7 +20,9 @@ public sealed class ZoneTreeDesignServices : IDesignTimeServices
         services.AddScoped<IDatabaseModelFactory>(_ => new ZoneTreeDatabaseModelFactory(factory));
         services.AddSingleton<IProviderConfigurationCodeGenerator>(s =>
             new CodeGenerator(s.GetRequiredService<ProviderCodeGeneratorDependencies>(), useProvider));
-        new EntityFrameworkRelationalDesignServicesBuilder(services).TryAddCoreServices();
+        new EntityFrameworkRelationalDesignServicesBuilder(services)
+            .TryAdd<IAnnotationCodeGenerator, ZoneTreeAnnotationCodeGenerator>()
+            .TryAddCoreServices();
     }
 
     private sealed class CodeGenerator(ProviderCodeGeneratorDependencies dependencies, MethodInfo useProvider)

@@ -33,10 +33,12 @@ public static class ZoneTreeSqlServiceCollectionExtensions
             .TryAdd<IModificationCommandBatchFactory, BatchFactory>()
             .TryAdd<IHistoryRepository, ZoneTreeHistoryRepository>()
             .TryAdd<IMigrationsSqlGenerator, ZoneTreeMigrationsSqlGenerator>()
+            .TryAdd<IMigrationsModelDiffer, ZoneTreeModelDiffer>()
             .TryAdd<IMigrator, ZoneTreeMigrator>()
             .TryAddCoreServices();
 #pragma warning disable EF1001
         services.TryAddScoped<Microsoft.EntityFrameworkCore.Migrations.Internal.Migrator>();
+        services.TryAddScoped<Microsoft.EntityFrameworkCore.Migrations.Internal.MigrationsModelDiffer>();
 #pragma warning restore EF1001
         return services;
     }
