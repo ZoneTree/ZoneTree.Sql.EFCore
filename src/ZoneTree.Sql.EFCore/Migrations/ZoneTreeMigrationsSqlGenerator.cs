@@ -10,8 +10,18 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGenera
     public override IReadOnlyList<MigrationCommand> Generate(IReadOnlyList<MigrationOperation> operations,
         IModel? model = null, MigrationsSqlGenerationOptions options = MigrationsSqlGenerationOptions.Default)
     {
-        if (operations.Any(op => op is SequenceOperation or RestartSequenceOperation or RenameSequenceOperation or DropSequenceOperation))
-            throw new NotSupportedException("ZoneTree.Sql does not support sequences.");
+        // Check the original operations before combining foreign keys or
+        // grouping rebuilds by unqualified table name.
+        var qualifiedData = false;
+        foreach (var operation in operations)
+        {
+            if (operation is SequenceOperation or RestartSequenceOperation or RenameSequenceOperation or DropSequenceOperation)
+                throw new NotSupportedException("ZoneTree.Sql does not support sequences.");
+            if (operation is InsertDataOperation or UpdateDataOperation or DeleteDataOperation)
+                qualifiedData |= ((ITableMigrationOperation)operation).Schema != null;
+            else
+                ValidateSchema(operation);
+        }
 
         var rewritten = operations.ToList();
         // Keep cyclic foreign keys inline when both tables are new.
@@ -37,8 +47,37 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGenera
             foreach (var key in group) rewritten.Remove(key);
         }
         var commands = GenerateWithRebuilds(rewritten, model, options);
+        // Preserve EF's validation errors for malformed seed operations.
+        // A migration snapshot can supply an implicit schema for seed data.
+        if (qualifiedData || model?.GetDefaultSchema() != null)
+            throw UnsupportedSchema();
+
         return options.HasFlag(MigrationsSqlGenerationOptions.Script) && Script != null
             ? Script.Expand(commands) : commands;
+    }
+
+    private static NotSupportedException UnsupportedSchema() => new("ZoneTree.Sql has no schemas.");
+
+    private static void ValidateSchema(MigrationOperation operation)
+    {
+        if (operation is EnsureSchemaOperation or DropSchemaOperation
+            or ITableMigrationOperation { Schema: not null }
+            or RenameTableOperation { NewSchema: not null }
+            or RenameIndexOperation { Schema: not null }
+            or DropIndexOperation { Schema: not null }
+            or AddForeignKeyOperation { PrincipalSchema: not null }
+            or AlterColumnOperation { OldColumn.Schema: not null }
+            or AlterTableOperation { OldTable.Schema: not null })
+            throw UnsupportedSchema();
+
+        if (operation is CreateTableOperation table)
+        {
+            if (table.PrimaryKey != null) ValidateSchema(table.PrimaryKey);
+            foreach (var column in table.Columns) ValidateSchema(column);
+            foreach (var key in table.ForeignKeys) ValidateSchema(key);
+            foreach (var key in table.UniqueConstraints) ValidateSchema(key);
+            foreach (var check in table.CheckConstraints) ValidateSchema(check);
+        }
     }
 
     private string Quote(string name) => Dependencies.SqlGenerationHelper.DelimitIdentifier(name);
@@ -49,7 +88,6 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGenera
 
     protected override void Generate(RenameTableOperation op, IModel? model, MigrationCommandListBuilder builder)
     {
-        if (op.NewSchema != null) throw new NotSupportedException("ZoneTree.Sql has no schemas.");
         if (op.NewName != null)
             builder.Append($"ALTER TABLE {Quote(op.Name)} RENAME TO {Quote(op.NewName)};").EndCommand();
     }

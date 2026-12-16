@@ -30,6 +30,24 @@ dotnet run --project tests/ZoneTree.Sql.EFCore.PackageSmoke -c Release --no-rest
 
 A successful AOT run prints `AOT smoke passed for embedded and server`. CI checks the generated parameter factory, direct terminal reader and captured parameter interceptor before executing the application. Native AOT support is experimental. The package consumer checks inserts, updates and a parameterized LINQ query on both transports.
 
+## Updating EF Core
+
+Run the [compliance tests](../tests/ZoneTree.Sql.EFCore.Specifications/ComplianceTests.cs) for each major when updating the EF packages.
+
+```sh
+for major in 10 11; do
+  dotnet test tests/ZoneTree.Sql.EFCore.Specifications -c Release -p:EFCoreMajor=$major \
+    --filter FullyQualifiedName~Specifications.Compliance
+done
+```
+
+EF's `RelationalComplianceTestBase` checks for public concrete test classes deriving from the upstream bases and for query fixtures with SQL logging support. The inventory lists bases without a derived suite, including abstract parents, unsupported features and cases covered separately by provider tests. A base class count alone cannot measure feature coverage.
+
+- [Common entries](../tests/ZoneTree.Sql.EFCore.Specifications/Uncovered.common.txt) apply to both majors.
+- [EF Core 10 entries](../tests/ZoneTree.Sql.EFCore.Specifications/Uncovered.10.txt) and [EF Core 11 entries](../tests/ZoneTree.Sql.EFCore.Specifications/Uncovered.11.txt) account for version-specific suites and namespace changes.
+
+Investigate each newly reported base. Add the provider fixture where applicable, or record the exact upstream type name in the appropriate list and explain the gap in the change. Remove entries as suites are implemented. If only one major gains coverage, move its common entry to the other major's list. The check rejects duplicates, unknown types and entries with an implementation.
+
 ## Publishing
 
 1. Set the version in `Directory.Build.props` and verify the corresponding driver versions are available on nuget.org.

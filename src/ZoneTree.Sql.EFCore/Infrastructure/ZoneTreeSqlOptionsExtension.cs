@@ -21,6 +21,11 @@ public sealed class ZoneTreeSqlOptionsExtension : RelationalOptionsExtension
     public override DbContextOptionsExtensionInfo Info => _info ??= new ExtensionInfo(this);
     public override void ApplyServices(IServiceCollection services) => services.AddEntityFrameworkZoneTreeSql();
 
+    public override RelationalOptionsExtension WithMigrationsHistoryTableSchema(string? migrationsHistoryTableSchema)
+        => migrationsHistoryTableSchema == null
+            ? base.WithMigrationsHistoryTableSchema(null)
+            : throw new NotSupportedException("ZoneTree.Sql has no schemas.");
+
     internal ZoneTreeSqlOptionsExtension WithNativeQueries(bool enabled)
         => new(this) { NativeQueries = enabled };
 

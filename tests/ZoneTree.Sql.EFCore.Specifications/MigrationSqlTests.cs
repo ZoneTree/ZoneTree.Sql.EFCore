@@ -25,8 +25,8 @@ public sealed class MigrationSql() : MigrationsSqlGeneratorTestBase(new ZoneTree
             foreach (var column in table.Columns) column.Schema = null;
         }
 
-        if (buildAction != null && operations is [InsertDataOperation { Schema: null } insert]
-            && insert.Columns.Length == insert.Values.GetLength(1))
+        if (buildAction != null && (operations is [UpdateDataOperation or DeleteDataOperation]
+            || operations is [InsertDataOperation { Schema: null } insert] && insert.Columns.Length == insert.Values.GetLength(1)))
             base.Generate(builder =>
             {
                 buildAction(builder);
@@ -93,10 +93,8 @@ public sealed class MigrationSql() : MigrationsSqlGeneratorTestBase(new ZoneTree
             Assert.Throws<NotSupportedException>(() => base.AlterColumnOperation_without_column_type()).Message);
 
     public override void RenameTableOperation_legacy()
-    {
-        base.RenameTableOperation_legacy();
-        AssertSql("ALTER TABLE \"People\" RENAME TO \"Person\";");
-    }
+        => Assert.Equal("ZoneTree.Sql has no schemas.",
+            Assert.Throws<NotSupportedException>(() => base.RenameTableOperation_legacy()).Message);
 
     public override void RenameTableOperation()
         => Assert.Equal("ZoneTree.Sql has no schemas.",
