@@ -15,17 +15,38 @@ internal sealed class ZoneTreeCommand(RelationalCommandBuilderDependencies depen
     : RelationalCommand(dependencies, template.CommandText, template.LogCommandText, template.Parameters)
 {
     private RelationalDataReader? _reader;
+    internal bool SingleWrite { get; set; }
+    internal bool BindByOrdinal { get; set; }
 
     private bool CanLease(RelationalCommandParameterObject p)
     {
-        if (p.CommandSource != CommandSource.LinqQuery || p.ReaderColumns != null ||
+        if ((p.CommandSource != CommandSource.LinqQuery && !(p.CommandSource == CommandSource.SaveChanges && SingleWrite))
+            || p.ReaderColumns != null ||
             p.Connection is not ZoneTreeConnection { Options.NativeQueries: true }) return false;
+        return CanBind && (p.Logger is not { } logger || !NeedsDiagnostics(logger));
+    }
+
+    internal static bool NeedsDiagnostics(IRelationalCommandDiagnosticsLogger logger)
+    {
         var now = DateTimeOffset.UtcNow;
-        if (p.Logger is { } logger && (logger.ShouldLogCommandCreate(now) || logger.ShouldLogCommandExecute(now)
-            || logger.ShouldLogDataReaderClose(now) || logger.ShouldLogDataReaderDispose(now))) return false;
+        return logger.ShouldLogCommandCreate(now) || logger.ShouldLogCommandExecute(now)
+            || logger.ShouldLogDataReaderClose(now) || logger.ShouldLogDataReaderDispose(now);
+    }
+
+    internal bool CanBind
+    {
+        get
+        {
+            for (int i = 0; i < Parameters.Count; i++)
+                if (Parameters[i] is not QueryParameter) return false;
+            return true;
+        }
+    }
+
+    internal void Bind(NativeReader reader, IReadOnlyDictionary<string, object?> values)
+    {
         for (int i = 0; i < Parameters.Count; i++)
-            if (Parameters[i] is not QueryParameter) return false;
-        return true;
+            ((QueryParameter)Parameters[i]).Bind(reader, values, BindByOrdinal ? i + 1 : 0);
     }
 
     public override RelationalDataReader ExecuteReader(RelationalCommandParameterObject p)
@@ -66,8 +87,7 @@ internal sealed class ZoneTreeCommand(RelationalCommandBuilderDependencies depen
             command.CommandText = CommandText;
             if (connection.CommandTimeout is int timeout) command.CommandTimeout = timeout;
             reader = connection.Options.Reader(connection.DbConnection, CommandText, TimeSpan.FromSeconds(command.CommandTimeout));
-            for (int i = 0; i < Parameters.Count; ++i)
-                ((QueryParameter)Parameters[i]).Bind(reader, p.ParameterValues!);
+            Bind(reader, p.ParameterValues!);
             _reader ??= CreateRelationalDataReader();
             _reader.Initialize(connection, command, reader, default, null);
             return _reader;
@@ -82,7 +102,7 @@ internal sealed class ZoneTreeCommand(RelationalCommandBuilderDependencies depen
 }
 
 internal sealed class QueryParameter(string invariantName, string name, RelationalTypeMapping mapping,
-    bool nullable, bool collection) : IRelationalParameter
+    bool? nullable, bool collection) : IRelationalParameter
 {
     public string InvariantName => invariantName;
     public void AddDbParameter(DbCommand command, IReadOnlyDictionary<string, object?>? values)
@@ -101,11 +121,12 @@ internal sealed class QueryParameter(string invariantName, string name, Relation
         command.Parameters.Add(parameter);
     }
 
-    internal void Bind(NativeReader reader, IReadOnlyDictionary<string, object?> values)
+    internal void Bind(NativeReader reader, IReadOnlyDictionary<string, object?> values, int ordinal)
     {
         var value = values[invariantName];
         if (!collection && mapping.Converter is { } converter)
             value = converter.ConvertToProvider(value);
-        reader.Bind(name, value);
+        if (ordinal == 0) reader.Bind(name, value);
+        else reader.Bind(ordinal, value);
     }
 }

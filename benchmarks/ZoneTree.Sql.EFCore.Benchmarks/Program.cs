@@ -128,6 +128,23 @@ void Writes(string label, Catalog db)
             return db.SaveChanges();
         });
     }
+    if (args.Contains("--generated"))
+    {
+        foreach (var size in new[] { 10, 100, 1000 })
+        {
+            Run(label + " generated x" + size, Math.Clamp(iterations / (size * 10), 10, 100), _ =>
+            {
+                db.ChangeTracker.Clear();
+                var rows = new GeneratedItem[size];
+                for (int j = 0; j < size; j++)
+                    db.Add(rows[j] = new GeneratedItem { Score = j });
+                var saved = db.SaveChanges();
+                if (saved != size || rows.Any(row => row.Id == 0))
+                    throw new InvalidOperationException("The generated keys were not propagated.");
+                return saved;
+            });
+        }
+    }
     db.ChangeTracker.Clear();
 }
 
@@ -179,9 +196,16 @@ static void Run(string label, int count, Func<int, int> read)
 sealed class Catalog(DbContextOptions<Catalog> options) : DbContext(options)
 {
     public DbSet<Item> Items => Set<Item>();
+    public DbSet<GeneratedItem> GeneratedItems => Set<GeneratedItem>();
 }
 
 sealed class Item
+{
+    public int Id { get; set; }
+    public int Score { get; set; }
+}
+
+sealed class GeneratedItem
 {
     public int Id { get; set; }
     public int Score { get; set; }

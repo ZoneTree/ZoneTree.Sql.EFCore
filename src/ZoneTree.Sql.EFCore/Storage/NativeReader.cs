@@ -13,7 +13,16 @@ internal abstract class NativeReader : DbDataReader
     private bool _finished;
     private bool _pending;
 
+    // Only the terminal path owns a reader that cannot escape to an EF caller.
+    internal void Reopen(DbConnection connection, string sql, TimeSpan timeout)
+    {
+        Acquire(connection, sql, timeout);
+        _closed = _pending = _finished = _hasRows = false;
+    }
+
+    protected abstract void Acquire(DbConnection connection, string sql, TimeSpan timeout);
     internal abstract void Bind(string name, object? value);
+    internal abstract void Bind(int ordinal, object? value);
     protected abstract bool Step();
     protected abstract ValueTask<bool> StepAsync(CancellationToken token);
     protected abstract ValueTask ReleaseAsync();

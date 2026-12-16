@@ -2,31 +2,19 @@ using Microsoft.EntityFrameworkCore.Migrations.Operations;
 
 namespace ZoneTree.Sql.EFCore;
 
-internal sealed class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGeneratorDependencies dependencies)
+internal sealed partial class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGeneratorDependencies dependencies)
     : MigrationsSqlGenerator(dependencies)
 {
     public override IReadOnlyList<MigrationCommand> Generate(IReadOnlyList<MigrationOperation> operations,
         IModel? model = null, MigrationsSqlGenerationOptions options = MigrationsSqlGenerationOptions.Default)
     {
-        foreach (var operation in operations)
-        {
-            if (operation is AlterColumnOperation or AddPrimaryKeyOperation or DropPrimaryKeyOperation
-                or AddUniqueConstraintOperation or DropUniqueConstraintOperation or DropForeignKeyOperation
-                or AddCheckConstraintOperation or DropCheckConstraintOperation)
-                throw new NotSupportedException($"{operation.GetType().Name} requires an explicit table rebuild on ZoneTree.Sql.");
-        }
-
-        if (!operations.Any(o => o is AddForeignKeyOperation)) return base.Generate(operations, model, options);
-
-        // EF separates cyclic foreign keys from CREATE TABLE. ZoneTree allows
-        // forward references but has no ALTER TABLE ADD CONSTRAINT.
         var rewritten = operations.ToList();
+        // Keep cyclic foreign keys inline when both tables are new.
         foreach (var group in operations.OfType<AddForeignKeyOperation>().GroupBy(k => (k.Table, k.Schema)))
         {
             var index = rewritten.FindIndex(o => o is CreateTableOperation t &&
                 t.Name == group.Key.Table && t.Schema == group.Key.Schema);
-            if (index < 0)
-                throw new NotSupportedException($"Adding a foreign key to existing table '{group.Key.Table}' requires a table rebuild.");
+            if (index < 0) continue;
 
             var original = (CreateTableOperation)rewritten[index];
             var copy = new CreateTableOperation
@@ -43,7 +31,7 @@ internal sealed class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGeneratorDepen
             rewritten[index] = copy;
             foreach (var key in group) rewritten.Remove(key);
         }
-        return base.Generate(rewritten, model, options);
+        return GenerateWithRebuilds(rewritten, model, options);
     }
 
     private string Quote(string name) => Dependencies.SqlGenerationHelper.DelimitIdentifier(name);

@@ -46,6 +46,9 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
         };
         if (format != null)
             return sql.Convert(Call("strftime", typeof(string), sql.Constant(format), instance), returnType);
+        if (member.Name == nameof(DateTime.Millisecond))
+            return sql.Convert(Call("substr", typeof(string),
+                Call("strftime", typeof(string), sql.Constant("%f"), instance), sql.Constant(4)), typeof(int));
         return member.Name == nameof(DateTime.Date) ? Call("date", returnType, instance) : null;
     }
 
@@ -61,6 +64,8 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
                 "Abs" => "abs", "Ceiling" => "ceil", "Floor" => "floor", "Truncate" => "trunc",
                 "Sqrt" => "sqrt", "Pow" => "pow", "Exp" => "exp", "Sin" => "sin", "Cos" => "cos",
                 "Tan" => "tan", "Log10" => "log10", "Log" when args.Count == 1 => "ln",
+                "Acos" => "acos", "Asin" => "asin", "Atan" => "atan", "Atan2" => "atan2",
+                "Cosh" => "cosh", "Sinh" => "sinh", "Tanh" => "tanh", "Log2" => "log2",
                 "Min" => "min", "Max" => "max", "Sign" => "sign",
                 _ => null
             };
@@ -74,10 +79,35 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
                 sql.Constant(1));
 
         if (method.DeclaringType == typeof(DateOnly) && method.Name == nameof(DateOnly.FromDateTime))
-            return Call("date", type, args[0]);
+            return sql.Convert(Call("date", typeof(string), args[0]), type);
+        if (method.DeclaringType == typeof(TimeOnly) && method.Name == nameof(TimeOnly.FromDateTime))
+            return sql.Convert(Call("time", typeof(string), args[0], sql.Constant("subsec")), type);
+        if (instance != null && method.DeclaringType == typeof(TimeOnly) && method.Name == nameof(TimeOnly.IsBetween))
+        {
+            var afterStart = sql.GreaterThanOrEqual(instance, args[0]);
+            var beforeEnd = sql.LessThan(instance, args[1]);
+            return sql.OrElse(sql.AndAlso(afterStart, beforeEnd),
+                sql.AndAlso(sql.GreaterThan(args[0], args[1]), sql.OrElse(afterStart, beforeEnd)));
+        }
+        if (instance != null && args.Count == 1 &&
+            (type == typeof(DateTime) || type == typeof(DateOnly) || type == typeof(TimeOnly))
+            && method.DeclaringType == type)
+            return TranslateAddition(instance, args[0], type, method.Name);
+        if (method.DeclaringType == typeof(Convert) && args is [{ Type: var source }] && source == typeof(byte[]))
+        {
+            if (method.Name == nameof(Convert.ToHexString)) return Call("hex", type, args[0]);
+            if (method.Name == nameof(Convert.ToHexStringLower)) return Call("lower", type, Call("hex", type, args[0]));
+        }
         if (method.DeclaringType != typeof(string)) return null;
         if (method.Name == nameof(string.IsNullOrEmpty))
             return sql.OrElse(sql.IsNull(args[0]), sql.Equal(args[0], sql.Constant("")));
+        if (method.Name == nameof(string.IsNullOrWhiteSpace))
+        {
+            const string whiteSpace = " \t\r\n\v\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005" +
+                "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+            return sql.OrElse(sql.IsNull(args[0]),
+                sql.Equal(Call("trim", typeof(string), args[0], sql.Constant(whiteSpace)), sql.Constant("")));
+        }
         if (instance == null) return null;
 
         if (args.Count == 0)
@@ -98,7 +128,9 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
         }
         if (method.Name == nameof(string.Replace) && args.Count == 2 && args.All(a => a.Type == typeof(string)))
             return Call("replace", type, instance, args[0], args[1]);
-        if (args is not [{ Type: var argumentType } pattern] || argumentType != typeof(string)) return null;
+        if (args is not [{ Type: var argumentType } pattern]) return null;
+        if (argumentType == typeof(char)) pattern = sql.Convert(pattern, typeof(string));
+        else if (argumentType != typeof(string)) return null;
         return method.Name switch
         {
             nameof(string.Contains) => sql.GreaterThan(Call("instr", typeof(int), instance, pattern), sql.Constant(0)),
@@ -109,5 +141,24 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
                     sql.Constant(1))), pattern),
             _ => null
         };
+    }
+
+    private SqlExpression? TranslateAddition(SqlExpression instance, SqlExpression amount, Type type, string method)
+    {
+        var unit = method switch
+        {
+            "AddYears" => " years", "AddMonths" => " months", "AddDays" => " days",
+            "AddHours" => " hours", "AddMinutes" => " minutes", "AddSeconds" => " seconds",
+            "AddMilliseconds" => " seconds", _ => null
+        };
+        if (unit == null) return null;
+        if (method == "AddMilliseconds") amount = sql.Divide(amount, sql.Constant(1000d));
+        var modifier = sql.Add(sql.Convert(amount, typeof(string)), sql.Constant(unit));
+        // Clamp month-end dates as in .NET. Preserve milliseconds for clock values.
+        var function = type == typeof(DateOnly) ? "date" : type == typeof(TimeOnly) ? "time" : "datetime";
+        var value = type == typeof(DateOnly)
+            ? Call(function, typeof(string), instance, modifier, sql.Constant("floor"))
+            : Call(function, typeof(string), instance, modifier, sql.Constant("floor"), sql.Constant("subsec"));
+        return sql.Convert(value, type);
     }
 }

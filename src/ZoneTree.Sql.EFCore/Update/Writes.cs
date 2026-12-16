@@ -4,16 +4,20 @@ namespace ZoneTree.Sql.EFCore;
 
 internal sealed class WriteGenerator(UpdateSqlGeneratorDependencies dependencies) : UpdateSqlGenerator(dependencies)
 {
-    internal void AppendInsertRow(StringBuilder sql, IReadOnlyModificationCommand command, bool first)
+    internal void AppendInsertRow(StringBuilder sql, IReadOnlyModificationCommand command,
+        IReadOnlyList<IColumnModification> writes, bool first)
     {
         if (first)
         {
-            AppendInsertCommandHeader(sql, command.TableName, command.Schema, command.ColumnModifications);
-            AppendValuesHeader(sql, command.ColumnModifications);
+            AppendInsertCommandHeader(sql, command.TableName, command.Schema, writes);
+            AppendValuesHeader(sql, writes);
         }
         else sql.Append(", ");
-        AppendValues(sql, command.TableName, command.Schema, command.ColumnModifications);
+        AppendValues(sql, command.TableName, command.Schema, writes);
     }
+
+    internal void AppendGeneratedColumns(StringBuilder sql, IReadOnlyModificationCommand command)
+        => AppendReturningClause(sql, command.ColumnModifications.Where(c => c.IsRead).ToArray());
 
     protected override void AppendUpdateColumnValue(ISqlGenerationHelper helper, IColumnModification column,
         StringBuilder builder, string name, string? schema)
@@ -41,8 +45,7 @@ internal sealed class WriteGenerator(UpdateSqlGeneratorDependencies dependencies
 internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies dependencies, IDbContextOptions options)
     : IModificationCommandBatchFactory
 {
-    // One parameterized script per batch. RETURNING produces one result set per
-    // generated key or concurrency check. EF owns the transaction across batches.
+    // One parameterized script per batch. EF owns the transaction across batches.
     private readonly int _size = RelationalOptionsExtension.Extract(options).MaxBatchSize ?? 64;
 
     public ModificationCommandBatch Create() => new Batch(dependencies, _size);
@@ -51,6 +54,9 @@ internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies d
         : AffectedCountModificationCommandBatch(dependencies, size)
     {
         private IReadOnlyModificationCommand? _pending;
+        private int _statements;
+        private bool _orderedParameters = true;
+        private List<IColumnModification>? _writes;
 
         public override bool TryAddCommand(IReadOnlyModificationCommand command)
         {
@@ -63,22 +69,62 @@ internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies d
 
         protected override void AddCommand(IReadOnlyModificationCommand command)
         {
-            // Coalesce only inserts with no values to propagate. Generated keys
-            // keep their own RETURNING result even if the table shapes match.
+            // ZoneTree processes VALUES in input order, appending one RETURNING
+            // row per insert. EF propagates each row to the corresponding entry.
             if (UpdateSqlGenerator is WriteGenerator generator &&
-                command is { EntityState: EntityState.Added, StoreStoredProcedure: null, ColumnModifications.Count: > 0 }
-                && command.ColumnModifications.All(c => c.IsWrite && !c.IsRead))
+                command is { EntityState: EntityState.Added, StoreStoredProcedure: null } &&
+                InsertColumns(command.ColumnModifications) is { } writes)
             {
                 if (_pending != null && !SameColumns(_pending, command)) FinishInsert();
-                generator.AppendInsertRow(SqlBuilder, command, _pending == null);
+                var returning = writes.Count != command.ColumnModifications.Count;
+                if (_pending == null) ++_statements;
+                else if (returning) ResultSetMappings[^1] = ResultSetMapping.NotLastInResultSet;
+                generator.AppendInsertRow(SqlBuilder, command, writes, _pending == null);
                 _pending = command;
                 SetRequiresTransaction(ResultSetMappings.Count > 0);
-                ResultSetMappings.Add(ResultSetMapping.NoResults);
+                ResultSetMappings.Add(returning ? ResultSetMapping.LastInResultSet : ResultSetMapping.NoResults);
                 AddParameters(command);
                 return;
             }
             FinishInsert();
+            ++_statements;
             base.AddCommand(command);
+        }
+
+        private IReadOnlyList<IColumnModification>? InsertColumns(IReadOnlyList<IColumnModification> columns)
+        {
+            var count = 0;
+            for (int i = 0; i < columns.Count; i++)
+            {
+                var column = columns[i];
+                if (column.IsWrite == column.IsRead) return null;
+                if (column.UseOriginalValueParameter || column.UseCurrentValueParameter != column.IsWrite)
+                    _orderedParameters = false;
+                if (column.IsWrite) count++;
+            }
+            if (count == 0) return null; // DEFAULT VALUES has no multi-row form.
+            if (count == columns.Count) return columns;
+            _writes ??= new(count);
+            _writes.Clear();
+            for (int i = 0; i < columns.Count; i++)
+                if (columns[i].IsWrite) _writes.Add(columns[i]);
+            return _writes;
+        }
+
+        protected override void AddParameter(IColumnModification column)
+        {
+            if (column.UseCurrentValueParameter)
+                Add(column.ParameterName!, column.UseCurrentValue ? column.Value : null);
+            if (column.UseOriginalValueParameter)
+                Add(column.OriginalParameterName!, column.OriginalValue);
+
+            void Add(string name, object? value)
+            {
+                RelationalCommandBuilder.AddParameter(new QueryParameter(name,
+                    Dependencies.SqlGenerationHelper.GenerateParameterName(name),
+                    column.TypeMapping!, column.IsNullable, false));
+                ParameterValues.Add(name, value);
+            }
         }
 
         private static bool SameColumns(IReadOnlyModificationCommand a, IReadOnlyModificationCommand b)
@@ -86,21 +132,51 @@ internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies d
             if (a.TableName != b.TableName || a.Schema != b.Schema ||
                 a.ColumnModifications.Count != b.ColumnModifications.Count) return false;
             for (var i = 0; i < a.ColumnModifications.Count; i++)
-                if (a.ColumnModifications[i].ColumnName != b.ColumnModifications[i].ColumnName) return false;
+            {
+                var left = a.ColumnModifications[i];
+                var right = b.ColumnModifications[i];
+                if (left.ColumnName != right.ColumnName || left.IsRead != right.IsRead) return false;
+            }
             return true;
         }
 
         private void FinishInsert()
         {
             if (_pending == null) return;
+            if (ResultSetMappings[^1] == ResultSetMapping.LastInResultSet)
+                ((WriteGenerator)UpdateSqlGenerator).AppendGeneratedColumns(SqlBuilder, _pending);
             SqlBuilder.AppendLine(";");
             _pending = null;
         }
 
         public override void Complete(bool moreBatchesExpected)
         {
+            // Only our VALUES writer guarantees that EF's parameter list is in
+            // placeholder order. Numeric binding avoids repeatedly sending names.
+            var insert = _pending != null;
             FinishInsert();
             base.Complete(moreBatchesExpected);
+            if (_statements == 1 && StoreCommand!.RelationalCommand is ZoneTreeCommand command)
+            {
+                command.SingleWrite = true;
+                command.BindByOrdinal = insert && _orderedParameters;
+            }
+        }
+
+        // A native statement executes on the first step. EF skips that step
+        // when there are no generated values or concurrency results to read.
+        protected override void Consume(RelationalDataReader reader)
+        {
+            if (reader.DbDataReader is NativeReader native && ResultSetMappings[0] == ResultSetMapping.NoResults)
+                native.Read();
+            base.Consume(reader);
+        }
+
+        protected override async Task ConsumeAsync(RelationalDataReader reader, CancellationToken cancellationToken = default)
+        {
+            if (reader.DbDataReader is NativeReader native && ResultSetMappings[0] == ResultSetMapping.NoResults)
+                await native.ReadAsync(cancellationToken).ConfigureAwait(false);
+            await base.ConsumeAsync(reader, cancellationToken).ConfigureAwait(false);
         }
     }
 }

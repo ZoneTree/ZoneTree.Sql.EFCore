@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore.Scaffolding;
 using Microsoft.EntityFrameworkCore.Scaffolding.Metadata;
+using ZoneTree.Sql.Parsing;
 
 namespace ZoneTree.Sql.EFCore;
 
@@ -22,26 +23,54 @@ internal sealed class ZoneTreeDatabaseModelFactory(DbProviderFactory factory) : 
             var model = new DatabaseModel { DatabaseName = connection.Database };
             var filter = options.Tables.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var tables = new Dictionary<string, DatabaseTable>(StringComparer.OrdinalIgnoreCase);
+            var definitions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var indexes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var triggers = new List<(string Table, string Name)>();
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name";
+                command.CommandText = "SELECT name, type, tbl_name, sql FROM sqlite_master ORDER BY name";
                 using var reader = command.ExecuteReader();
                 while (reader.Read())
                 {
                     var name = reader.GetString(0);
+                    var type = reader.GetString(1);
+                    if (type == "trigger")
+                    {
+                        triggers.Add((reader.GetString(2), name));
+                        continue;
+                    }
+                    if (type == "index")
+                    {
+                        if (!reader.IsDBNull(3)) indexes[name] = reader.GetString(3);
+                        continue;
+                    }
                     if (name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase) ||
                         name is "__EFMigrationsHistory" or "__EFMigrationsLock" ||
                         filter.Count > 0 && !filter.Contains(name)) continue;
-                    var table = new DatabaseTable { Database = model, Name = name };
+                    DatabaseTable table = type == "view" ? new DatabaseView() : new DatabaseTable();
+                    table.Database = model;
+                    table.Name = name;
+                    if (!reader.IsDBNull(3)) definitions[name] = reader.GetString(3);
                     tables.Add(name, table);
                     model.Tables.Add(table);
                 }
             }
 
-            foreach (var table in model.Tables) ReadColumns(connection, table);
+            foreach (var (name, trigger) in triggers)
+                if (tables.TryGetValue(name, out var owner)) owner.Triggers.Add(new DatabaseTrigger { Name = trigger });
             foreach (var table in model.Tables)
             {
-                ReadIndexes(connection, table);
+                if (table is DatabaseView view) ReadView(connection, view);
+                else
+                {
+                    ReadColumns(connection, table);
+                    if (definitions.TryGetValue(table.Name, out var sql)) ReadDefinition(table, sql);
+                }
+            }
+            foreach (var table in model.Tables)
+            {
+                if (table is DatabaseView) continue;
+                ReadIndexes(connection, table, indexes);
                 ReadRelationships(connection, table, tables);
             }
             return model;
@@ -85,14 +114,43 @@ internal sealed class ZoneTreeDatabaseModelFactory(DbProviderFactory factory) : 
             key[1].ValueGenerated = ValueGenerated.OnAdd;
     }
 
-    private static void ReadIndexes(DbConnection connection, DatabaseTable table)
+    private static void ReadView(DbConnection connection, DatabaseView view)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM \"" + view.Name.Replace("\"", "\"\"") + "\" LIMIT 0";
+        using var reader = command.ExecuteReader();
+        for (int i = 0; i < reader.FieldCount; ++i)
+            view.Columns.Add(new DatabaseColumn
+            {
+                Table = view, Name = reader.GetName(i), StoreType = reader.GetDataTypeName(i), IsNullable = true
+            });
+    }
+
+    private static void ReadDefinition(DatabaseTable table, string sql)
+    {
+        if (SqlParser.ParseOne(sql) is not CreateTableStatement definition) return;
+        foreach (var item in definition.Columns)
+        {
+            var column = Column(table, item.Name);
+            foreach (var constraint in item.Constraints)
+            {
+                if (constraint.Kind == ColumnConstraintKind.Collate) column.Collation = constraint.Collation;
+                if (constraint.Kind != ColumnConstraintKind.Generated) continue;
+                var expression = constraint.Expression;
+                column.ComputedColumnSql = sql[expression.Start..expression.End];
+                column.IsStored = constraint.Stored;
+                column.ValueGenerated = ValueGenerated.OnAddOrUpdate;
+            }
+        }
+    }
+
+    private static void ReadIndexes(DbConnection connection, DatabaseTable table, Dictionary<string, string> definitions)
     {
         var indexes = Rows(connection, "index_list", table.Name)
             .Select(r => (Name: r.GetString(1), Unique: r.GetBoolean(2), Auto: r.GetString(3) == "u", Partial: r.GetBoolean(4)))
             .ToList();
         foreach (var item in indexes)
         {
-            if (item.Partial) continue;
             var names = Rows(connection, "index_info", item.Name)
                 .Select(r => r.IsDBNull(2) ? null : r.GetString(2)).ToList();
             if (names.Contains(null)) continue;
@@ -105,6 +163,12 @@ internal sealed class ZoneTreeDatabaseModelFactory(DbProviderFactory factory) : 
             else
             {
                 var index = new DatabaseIndex { Table = table, Name = item.Name, IsUnique = item.Unique };
+                if (definitions.TryGetValue(item.Name, out var sql) && SqlParser.ParseOne(sql) is CreateIndexStatement ddl)
+                {
+                    if (ddl.Where is { } where) index.Filter = sql[where.Start..where.End];
+                    foreach (var column in ddl.Columns) index.IsDescending.Add(column.Descending);
+                }
+                if (item.Partial && string.IsNullOrWhiteSpace(index.Filter)) continue;
                 foreach (var name in names) index.Columns.Add(Column(table, name!));
                 table.Indexes.Add(index);
             }

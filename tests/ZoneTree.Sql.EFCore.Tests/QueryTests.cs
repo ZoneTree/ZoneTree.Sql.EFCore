@@ -82,3 +82,34 @@ public partial class ProviderTests
         Assert.That(_db.Products.Count(x => x.Name.Contains("%")), Is.Zero);
     }
 }
+
+public partial class ProviderTests
+{
+    [Test]
+    public async Task MoreServerSideMethods()
+    {
+        var date = new DateOnly(2024, 1, 31);
+        var created = new DateTime(2024, 2, 29, 23, 45, 59, 123);
+        var clock = TimeOnly.FromDateTime(created);
+        _db.AddRange(new Product { Name = "x.y", Day = date, Time = clock, Created = created, Data = [0xAA, 2, 0xFE] },
+            new Product { Name = "\t\u2002\u00a0 " });
+        _db.SaveChanges();
+        _db.ChangeTracker.Clear();
+        var offset = 1;
+        var start = new TimeOnly(23, 0);
+        var end = new TimeOnly(1, 0);
+        Assert.That(_db.Products.Where(x => x.Day.AddMonths(offset) == new DateOnly(2024, 2, 29))
+            .Select(x => x.Id).Single(), Is.EqualTo(1));
+        Assert.That(await _db.Products.CountAsync(x => x.Day.AddDays(-1).Day == 30
+            && x.Created.AddYears(1).Day == 28 && x.Created.AddMilliseconds(10).Millisecond == 133), Is.EqualTo(1));
+        Assert.That(await _db.Products.CountAsync(x => x.Time.IsBetween(start, end)
+            && x.Time.AddMinutes(30).Hour == 0 && x.Time.Millisecond == 123), Is.EqualTo(1));
+        Assert.That(_db.Products.Count(x => x.Time.IsBetween(start, start)), Is.Zero);
+        Assert.That(await _db.Products.CountAsync(x => x.Created.AddHours(1.5).Day == 1
+            && TimeOnly.FromDateTime(x.Created) == clock), Is.EqualTo(1));
+        Assert.That(_db.Products.Count(x => string.IsNullOrWhiteSpace(x.Name)), Is.EqualTo(1));
+        Assert.That(_db.Products.Count(x => x.Name.Contains('.') && x.Name.EndsWith('y')), Is.EqualTo(1));
+        Assert.That(_db.Products.Count(x => Convert.ToHexStringLower(x.Data!) == "aa02fe"), Is.EqualTo(1));
+        Assert.That(_db.Products.Count(x => Math.Log2(x.Id) == 1), Is.EqualTo(1));
+    }
+}

@@ -6,10 +6,13 @@ namespace ZoneTree.Sql.EFCore;
 
 internal sealed class ServerReader : NativeReader
 {
-    private readonly ZoneTreeSqlClientSession.StatementLease _lease;
-    private readonly ZoneTreeSqlClientStatement _statement;
+    private ZoneTreeSqlClientSession.StatementLease _lease;
+    private ZoneTreeSqlClientStatement _statement = null!;
 
     internal ServerReader(DbConnection connection, string sql, TimeSpan timeout)
+        => Reopen(connection, sql, timeout);
+
+    protected override void Acquire(DbConnection connection, string sql, TimeSpan timeout)
     {
         _lease = ((ZoneTreeSqlClientConnection)connection).NativeSession.LeaseStatement(sql);
         _statement = _lease.Statement;
@@ -17,9 +20,16 @@ internal sealed class ServerReader : NativeReader
     }
 
     internal override void Bind(string name, object? value) => _statement.Bind(name, value);
+    internal override void Bind(int ordinal, object? value) => _statement.Bind(ordinal, value);
     protected override bool Step() => _statement.Step();
     protected override ValueTask<bool> StepAsync(CancellationToken token) => _statement.StepAsync(token);
-    protected override ValueTask ReleaseAsync() => _lease.DisposeAsync();
+    protected override ValueTask ReleaseAsync()
+    {
+        var lease = _lease;
+        _lease = default;
+        _statement = null!;
+        return lease.DisposeAsync();
+    }
 
     public override int FieldCount
     {

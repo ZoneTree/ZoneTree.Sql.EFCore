@@ -6,6 +6,31 @@ internal sealed class ZoneTreeConnection(RelationalConnectionDependencies depend
     internal ZoneTreeSqlOptionsExtension Options { get; } =
         dependencies.ContextOptions.FindExtension<ZoneTreeSqlOptionsExtension>()!;
 
+    private string? _timeoutSettings;
+    private int _defaultTimeout;
+    private NativeReader? _terminalReader;
+
+    internal NativeReader LeaseReader(string sql)
+    {
+        var db = DbConnection;
+        if (CommandTimeout is not int seconds)
+        {
+            // The server command default is part of the connection string.
+            if (_timeoutSettings != db.ConnectionString)
+            {
+                using var command = db.CreateCommand();
+                _defaultTimeout = command.CommandTimeout;
+                _timeoutSettings = db.ConnectionString;
+            }
+            seconds = _defaultTimeout;
+        }
+        var timeout = TimeSpan.FromSeconds(seconds);
+        if (_terminalReader == null) return _terminalReader = Options.Reader(db, sql, timeout);
+        if (!_terminalReader.IsClosed) return Options.Reader(db, sql, timeout);
+        _terminalReader.Reopen(db, sql, timeout);
+        return _terminalReader;
+    }
+
     protected override DbConnection CreateDbConnection()
     {
         var connection = Options.Factory.CreateConnection()!;

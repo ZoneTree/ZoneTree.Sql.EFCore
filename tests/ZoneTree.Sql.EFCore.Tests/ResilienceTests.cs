@@ -214,3 +214,61 @@ public partial class ProviderTests
         Assert.That(attempts, Is.EqualTo(1));
     }
 }
+
+public partial class ProviderTests
+{
+    [Test]
+    public async Task BatchedReturningPropagatesGeneratedKeysAcrossBatchesAndDependents()
+    {
+        var items = Enumerable.Range(1, 145).Select(i => new Product
+        {
+            Name = $"item-{i}", Lines = [new OrderLine { Quantity = i }]
+        }).ToArray();
+        _db.AddRange(items);
+        Assert.That(await _db.SaveChangesAsync(), Is.EqualTo(items.Length * 2));
+        Assert.That(items.Select(i => i.Id).Distinct().Count(), Is.EqualTo(items.Length));
+        var byKey = items.ToDictionary(i => i.Id, i => i.Name);
+        _db.ChangeTracker.Clear();
+        var rows = await _db.Lines.Select(x => new { x.ProductId, x.Product.Name, x.Quantity }).ToArrayAsync();
+        Assert.That(rows, Has.Length.EqualTo(items.Length));
+        foreach (var row in rows)
+        {
+            Assert.That(row.Name, Is.EqualTo(byKey[row.ProductId]));
+            Assert.That(row.Name, Is.EqualTo($"item-{row.Quantity}"));
+        }
+    }
+
+    [Test]
+    public void OneReturningClausePerInsertGroup()
+    {
+        var capture = new CaptureWrites();
+        using var db = new Shop(new DbContextOptionsBuilder<Shop>(_options).AddInterceptors(capture).Options);
+        db.AddRange(Enumerable.Range(1, 5).Select(i => new Product { Name = $"generated-{i}" }));
+        Assert.That(db.SaveChanges(), Is.EqualTo(5));
+        var sql = capture.Commands.Single();
+        Assert.That(sql.Split("INSERT INTO"), Has.Length.EqualTo(2));
+        Assert.That(sql.Split("RETURNING"), Has.Length.EqualTo(2));
+        Assert.That(sql, Does.Contain("), ("));
+    }
+}
+
+public partial class ProviderTests
+{
+    [Test]
+    public async Task SingleStatementConcurrencyFailureLeavesConnectionUsable()
+    {
+        var item = new Product { Name = "before" };
+        _db.Add(item);
+        await _db.SaveChangesAsync();
+        await _db.Products.ExecuteUpdateAsync(b => b.SetProperty(p => p.Revision, 5));
+        item.Name = "stale";
+        var update = Assert.Throws<DbUpdateConcurrencyException>(() => _db.SaveChanges());
+        Assert.That(update!.Entries.Single().Entity, Is.SameAs(item));
+        _db.Remove(item);
+        Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => _db.SaveChangesAsync());
+        _db.ChangeTracker.Clear();
+        var value = await _db.Products.Select(x => new { x.Name, x.Revision }).SingleAsync();
+        Assert.That(value.Name, Is.EqualTo("before"));
+        Assert.That(value.Revision, Is.EqualTo(5));
+    }
+}

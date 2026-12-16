@@ -4,10 +4,13 @@ namespace ZoneTree.Sql.EFCore;
 
 internal sealed class EmbeddedReader : NativeReader
 {
-    private readonly ZoneTreeSqlSession.StatementLease _lease;
-    private readonly ZoneTreeSqlStatement _statement;
+    private ZoneTreeSqlSession.StatementLease _lease;
+    private ZoneTreeSqlStatement _statement = null!;
 
     internal EmbeddedReader(DbConnection connection, string sql, TimeSpan timeout)
+        => Reopen(connection, sql, timeout);
+
+    protected override void Acquire(DbConnection connection, string sql, TimeSpan timeout)
     {
         _lease = ((ZoneTreeSqlConnection)connection).NativeSession.LeaseStatement(sql);
         _statement = _lease.Statement;
@@ -15,11 +18,15 @@ internal sealed class EmbeddedReader : NativeReader
     }
 
     internal override void Bind(string name, object? value) => _statement.Bind(name, value);
+    internal override void Bind(int ordinal, object? value) => _statement.Bind(ordinal, value);
     protected override bool Step() => _statement.Step();
     protected override ValueTask<bool> StepAsync(CancellationToken token) => _statement.StepAsync(token);
     protected override ValueTask ReleaseAsync()
     {
-        _lease.Dispose();
+        var lease = _lease;
+        _lease = default;
+        _statement = null!;
+        lease.Dispose();
         return default;
     }
 
