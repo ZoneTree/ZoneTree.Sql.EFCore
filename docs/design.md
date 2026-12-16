@@ -11,7 +11,9 @@ The embedded assembly registers EF Core Relational services. The server assembly
 5. The usual EF pipeline handles includes, tracked entities, split queries, buffered results, custom execution strategies, interceptors and command diagnostics. Eligible streaming reads still bind directly to a native statement behind EF's relational reader. A compatibility check limits the optimization to recognized EF Core 10 and 11 query expression shapes.
 6. On disposal the lease resets bindings, closes any cursor and returns to its own session. The connection is released after the reader. A context cannot service concurrent operations. Use a separate context for each concurrent operation.
 
-For a direct raw SQL source, the provider keeps EF’s query pipeline and validates typed reads in the unbuffered result shaper. The checks run inside EF’s nullable branches and detailed error handlers. This prevents the drivers’ coercion rules from silently substituting zero for invalid text or false for a required NULL. Ordinary model queries incur no extra per-row checks.
+For `SqlQuery<T>` the relational visitor corrects a scalar projection whose column carries the query root type `IQueryable<T>`. Using the element type avoids an implicit cast that could change invalid text to zero during SQL composition.
+
+The query compiler looks for raw SQL in tables, joins, set operations and projected scalar subqueries. Streaming queries check typed reads inside EF’s nullable branches and detailed error handlers. Retrying queries instead check the reader delegates in EF’s `ReaderColumn` array before those delegates fill the buffer. This preserves ordinal remapping for reordered columns and avoids checking data a second time when reading the buffer. Ordinary model queries incur no extra per-row checks.
 
 The exception detector recognizes `OperationCanceledException`. An interrupted driver operation also counts as cancellation when the caller’s token has been canceled. The same interruption code can indicate a timeout, so the code alone is insufficient.
 

@@ -226,6 +226,30 @@ internal sealed class CollectionVisitorFactory(QueryableMethodTranslatingExpress
         private CollectionVisitor(CollectionVisitor parent) : base(parent) => _context = parent._context;
         protected override QueryableMethodTranslatingExpressionVisitor CreateSubqueryVisitor() => new CollectionVisitor(this);
 
+        protected override Expression VisitExtension(Expression node)
+        {
+            var result = base.VisitExtension(node);
+            // EF can assign IQueryable<T> to the Value column of SqlQuery<T>.
+            // A composed projection then casts it to T in SQL, coercing bad
+            // data before the reader has a chance to check the store type.
+            if (node is QueryRootExpression root &&
+                result is ShapedQueryExpression { QueryExpression: SelectExpression { Tables: [FromSqlExpression] } select } query)
+            {
+                var shaper = query.ShaperExpression is UnaryExpression { NodeType: ExpressionType.Convert } cast
+                    ? cast.Operand : query.ShaperExpression;
+                if (shaper is ProjectionBindingExpression { ProjectionMember: { } member } binding
+                    && select.GetProjection(binding) is ColumnExpression column && column.Type == root.Type)
+                {
+                    var type = Nullable.GetUnderlyingType(root.ElementType) ?? root.ElementType;
+                    select.ReplaceProjection(new Dictionary<ProjectionMember, Expression>
+                    {
+                        [member] = new ColumnExpression(column.Name, column.TableAlias, type, column.TypeMapping, column.IsNullable)
+                    });
+                }
+            }
+            return result;
+        }
+
         protected override bool IsValidSelectExpressionForExecuteUpdate(SelectExpression select,
             TableExpressionBase target, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TableExpression? table)
         {

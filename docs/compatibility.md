@@ -7,7 +7,7 @@
 | Signed integers, byte, ushort, uint | INTEGER | Stored as a signed 64-bit integer |
 | ulong | DECIMAL(20,0) | Converted through decimal |
 | decimal | DECIMAL | Configure precision and scale with `HasPrecision` |
-| double, float | REAL | Floating point |
+| double, float | REAL | A stored `float` widens to double precision. SQL literals use the same widened value for comparisons |
 | bool | BOOLEAN | Native boolean |
 | string, char | TEXT | String methods use engine text semantics |
 | byte[] | BLOB | Materialized as a byte array |
@@ -34,13 +34,36 @@ Integer shifts use the CLR count mask and result width for `int` and `long`. Num
 
 ## Raw SQL
 
-Use matching result names and store types with `FromSql` and `Database.SqlQuery`. The provider checks typed reads for direct, unbuffered raw SQL sources. A required NULL or an incompatible result type can cause a materialization error. For example, cast an INTEGER price to DECIMAL in the SQL when the mapped property is a decimal. Turn on `EnableDetailedErrors()` to include property information in EF diagnostics. Parameter `Size` is metadata. Use an explicit SQL expression if a value needs truncation.
+Use matching result names and store types with `FromSql` and `Database.SqlQuery`. The provider checks typed reads when streaming results and when buffering them for retries. The checks cover direct sources, derived tables, joins, set operations and projected scalar subqueries. A required NULL or an incompatible result type can cause a materialization error. Turn on `EnableDetailedErrors()` to include property information in EF diagnostics.
+
+Validation sees the result after SQL evaluation. For example, use `CAST(Price AS DECIMAL) AS Price` to return an INTEGER price as a decimal. An explicit SQL cast can itself change a value before EF sees it. Parameter `Size` is metadata. Use an explicit SQL expression if a value needs truncation.
+
+## Entity mapping and keys
+
+The provider supports table splitting, entity splitting and the TPH, TPT and TPC inheritance strategies. For TPC, assign unique keys across the entire hierarchy, for example client-generated GUIDs. Independent integer primary keys in each table can collide. ZoneTree has no shared sequence for the hierarchy.
+
+ZoneTree automatically generates integer keys for a single INTEGER primary key. For an owned collection that uses a generated integer, configure the element key separately from the owner foreign key.
+
+```csharp
+modelBuilder.Entity<Order>().OwnsMany(o => o.Lines, lines =>
+{
+    lines.WithOwner().HasForeignKey("OrderId");
+    lines.Property<int>("Id").ValueGeneratedOnAdd();
+    lines.HasKey("Id");
+});
+```
+
+With a composite key such as `(OrderId, LineNumber)`, assign each line number explicitly. When changing to a single key on an existing table, first ensure the values are unique across owners. Keep a CLR key on elements that must survive detaching and reattaching a graph. A detached entity loses its shadow key.
+
+With notification tracking and automatic change detection disabled, mutate a collection that raises change notifications such as `ObservableHashSet<T>`. Replacing it with a plain `List<T>` breaks notification tracking.
 
 ## Saving changes
 
 Use explicit concurrency tokens for optimistic concurrency. ZoneTree has no database-generated `rowversion` type. With application-managed version values, assign a new value when updating a row. A conflicting update or delete raises `DbUpdateConcurrencyException`.
 
 A multi-row insert is atomic. If it fails, `DbUpdateException.Entries` can include all entries in the failed statement. Use `MaxBatchSize(1)` when the application requires separate insert statements. The provider supports explicit transactions and savepoints. Ambient `TransactionScope` enlistment is unsupported.
+
+With `EnableConflictRetries()`, run an explicit transaction inside `Database.CreateExecutionStrategy().ExecuteAsync(...)`. A retry can execute the entire delegate again. Let the failed transaction roll back before replay. Cancellation, materialization errors and connection loss do not qualify for conflict retries.
 
 ## Database administration and migrations
 
@@ -69,10 +92,14 @@ The [Northwind suites](../tests/ZoneTree.Sql.EFCore.Specifications/NorthwindTest
 
 The [scalar suites](../tests/ZoneTree.Sql.EFCore.Specifications/ScalarTests.cs) cover operators, conversions, binary data, strings, math and temporal members. The [raw SQL suites](../tests/ZoneTree.Sql.EFCore.Specifications/RawSqlTests.cs) exercise entity and unmapped queries, parameter binding, composition and materialization errors. The [relationship suites](../tests/ZoneTree.Sql.EFCore.Specifications/RelationshipQueryTests.cs) cover keyless views, complex types, split includes and many-to-many loading with and without tracking.
 
+The [data type suites](../tests/ZoneTree.Sql.EFCore.Specifications/DataTypeTests.cs) exercise built-in types, provider conversions, custom comparers and converter round trips. The [mapping suites](../tests/ZoneTree.Sql.EFCore.Specifications/MappingTests.cs) cover table sharing, entity splitting, TPT and TPC queries with assigned TPC keys. The [graph suites](../tests/ZoneTree.Sql.EFCore.Specifications/GraphTests.cs) exercise cascades, orphan deletion, alternate keys, owned collections and relationship changes under snapshot and notification tracking.
+
+The [interception suites](../tests/ZoneTree.Sql.EFCore.Specifications/InterceptionTests.cs) exercise commands, transactions and `SaveChanges` with and without a diagnostic listener. [Transaction retry tests](../tests/ZoneTree.Sql.EFCore.Tests/TransactionRetryTests.cs) inject a conflict or cancellation at the second write and check the persisted values and transaction events. [Raw SQL read tests](../tests/ZoneTree.Sql.EFCore.Tests/RawSqlReadTests.cs) cover retries, invalid values, nested results and reordered columns.
+
 The [write suites](../tests/ZoneTree.Sql.EFCore.Specifications/WriteTests.cs) cover transactions, optimistic concurrency, generated values, relationship fixup and model-specific updates. The concurrency fixture compares original property values. The transaction fixture uses separate statements to exercise partial success with automatic transactions disabled. A separate test checks rollback and exception entries with normal batching.
 
 The [JSON suites](../tests/ZoneTree.Sql.EFCore.Specifications/JsonTests.cs) cover document queries, updates to owned and complex collections, and primitive collections. The all-types fixture configures scalar converters and structural snapshot comparers for nested lists. The [split query and filter suites](../tests/ZoneTree.Sql.EFCore.Specifications/SplitAndFilterTests.cs) exercise composite keys, split navigation loads, filter parameters and named filters.
 
-Some cases assert a specific translation failure, including queries that require `APPLY`, comparisons of constructed tuples or anonymous objects, and local lists of composite keys. Those assertions count as passing tests. Provider-specific cases specify deterministic ordering for first-row selection and nested collections where the base assertions rely on implicit order. The EF 10 test for summing floating-point values converted to decimal uses the same five-place precision as EF 11.
+Some cases assert a specific translation failure, including queries that require `APPLY`, comparisons of constructed tuples or anonymous objects, and local lists of composite keys. They also check that EF rejects membership queries inside a list stored by a scalar text converter. The TPT table-sharing suite checks the concurrency error for a dependent missing its required parent row. Such assertions count as passing tests. Provider-specific cases specify deterministic ordering for first-row selection and nested collections where the base assertions rely on implicit order. The EF 10 test for summing floating-point values converted to decimal uses the same five-place precision as EF 11.
 
 Fault tests cover simultaneous migration workers, bounded server pools, connection loss before commit, and child process exit before, during a race with, and after commit for directory and single-file stores. The race accepts either atomic outcome. These tests cover process loss on one host. Power loss, long-duration load and the full EF specification corpus remain outside this coverage. Validate application-specific migrations, generated SQL and failure handling against a copy of the intended database.

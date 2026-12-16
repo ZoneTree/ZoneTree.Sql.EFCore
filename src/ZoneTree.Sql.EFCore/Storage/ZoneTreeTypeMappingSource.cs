@@ -21,7 +21,7 @@ internal sealed class ZoneTreeTypeMappingSource(TypeMappingSourceDependencies de
         [typeof(bool)] = new BoolTypeMapping("BOOLEAN"),
         [typeof(decimal)] = new DecimalTypeMapping("DECIMAL"),
         [typeof(double)] = new DoubleTypeMapping("REAL"),
-        [typeof(float)] = new FloatTypeMapping("REAL"),
+        [typeof(float)] = new SinglePrecision(),
         [typeof(string)] = new StringTypeMapping("TEXT", DbType.String),
         [typeof(char)] = new CharTypeMapping("TEXT"),
         [typeof(byte[])] = new Blob(),
@@ -69,6 +69,18 @@ internal sealed class ZoneTreeTypeMappingSource(TypeMappingSourceDependencies de
                 precision: precision, scale: info.Scale ?? 0);
 
         return mapping.WithTypeMappingInfo(info);
+    }
+
+    private sealed class SinglePrecision : FloatTypeMapping
+    {
+        public SinglePrecision() : base("REAL") { }
+        private SinglePrecision(RelationalTypeMappingParameters p) : base(p) { }
+        protected override RelationalTypeMapping Clone(RelationalTypeMappingParameters p) => new SinglePrecision(p);
+
+        // REAL stores a widened Single. Its shortest Single literal can
+        // parse as a different Double and miss equality or index lookups.
+        protected override string GenerateNonNullSqlLiteral(object value)
+            => DoubleTypeMapping.Default.GenerateProviderValueSqlLiteral(value);
     }
 
     private sealed class Blob : ByteArrayTypeMapping
