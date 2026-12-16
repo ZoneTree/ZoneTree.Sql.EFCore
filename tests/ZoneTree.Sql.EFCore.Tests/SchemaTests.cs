@@ -61,6 +61,9 @@ public sealed class Details
 {
     public int Number { get; set; }
     public string Label { get; set; } = "";
+    public byte[] Bytes { get; set; } = [];
+    [System.Text.Json.Serialization.JsonPropertyName("key.'[0]\"")]
+    public string Escaped { get; set; } = "";
     public bool Flag { get; set; }
 }
 

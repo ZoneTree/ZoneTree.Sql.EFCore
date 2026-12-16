@@ -5,21 +5,12 @@ using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.TestModels.Northwind;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Xunit;
-using static ZoneTree.Sql.EFCore.Specifications.NorthwindAssertions;
+using static ZoneTree.Sql.EFCore.Specifications.QueryAssertions;
 #if NET10_0
 using Xunit.Abstractions;
 #endif
 
 namespace ZoneTree.Sql.EFCore.Specifications;
-
-// EF translates these correlated selections to APPLY, which ZoneTree does
-// not implement. Assert the exact unsupported operation for each query shape.
-internal static class NorthwindAssertions
-{
-    internal static async Task RequiresApply(Func<Task> query, string kind)
-        => Assert.Equal($"ZoneTree.Sql does not support {kind} APPLY.",
-            (await Assert.ThrowsAsync<NotSupportedException>(query)).Message);
-}
 
 public sealed class ZoneTreeNorthwindContext(DbContextOptions options) : NorthwindRelationalContext(options);
 

@@ -1,5 +1,7 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage.Json;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace ZoneTree.Sql.EFCore;
 
@@ -50,6 +52,25 @@ internal sealed class ScalarVisitorFactory(RelationalSqlTranslatingExpressionVis
             };
         }
 
+        // EF stores byte arrays in a JSON document as Base64 strings. Use
+        // the text converter for both comparisons and scalar projections.
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            var result = base.VisitMember(node);
+            if (result is JsonScalarExpression { TypeMapping: ByteArrayTypeMapping { Converter: null } } json
+                && json.Type == typeof(byte[]))
+                return new JsonScalarExpression(json.Json, json.Path, json.Type, JsonBytes.Mapping, json.IsNullable);
+            return result;
+        }
+
+        private static class JsonBytes
+        {
+            internal static readonly RelationalTypeMapping Mapping = (RelationalTypeMapping)
+                new StringTypeMapping("TEXT", System.Data.DbType.String).WithComposedConverter(
+                    new BytesToStringConverter(),
+                    jsonValueReaderWriter: JsonByteArrayReaderWriter.Instance);
+        }
+
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
             // EF turns a literal byte array in Enumerable calls into an inline
@@ -72,7 +93,16 @@ internal sealed class ScalarVisitorFactory(RelationalSqlTranslatingExpressionVis
             var sql = Dependencies.SqlExpressionFactory;
             if (node.NodeType == ExpressionType.ArrayLength && node.Operand.Type == typeof(byte[]) &&
                 Visit(node.Operand) is SqlExpression bytes && bytes.TypeMapping?.ElementTypeMapping == null)
+            {
+                if (bytes is JsonScalarExpression && bytes.TypeMapping == JsonBytes.Mapping)
+                {
+                    // Each non-padding Base64 character carries six bits.
+                    var chars = sql.Function("rtrim", [bytes, sql.Constant("=")], true, [true, false], typeof(string));
+                    var count = sql.Function("length", [chars], true, [true], typeof(int));
+                    return sql.Divide(sql.Multiply(count, sql.Constant(3)), sql.Constant(4));
+                }
                 return sql.Function("length", [bytes], true, [true], typeof(int));
+            }
 
             var result = base.VisitUnary(node);
             // A char is stored as text. Casting '3' to INTEGER yields 3, but
@@ -184,31 +214,76 @@ internal sealed class CollectionVisitorFactory(QueryableMethodTranslatingExpress
                     new JsonScalarExpression(value, [new PathSegment(name)], clr, mapping, nullable), name));
         }
 
+        // The array ordinal is intrinsic to json_each. Distinct can discard
+        // this ordering without discarding an explicit user OrderBy.
+        protected override bool IsNaturallyOrdered(SelectExpression select)
+            => select is { Tables: [var table], Orderings: [{ IsAscending: true, Expression: var key }] }
+                && IsOrdinal(table, key) || base.IsNaturallyOrdered(select);
+
+        private static bool IsOrdinal(TableExpressionBase table, SqlExpression ordering)
+        {
+            if (table is ValuesExpression { ColumnNames: [var ordinal, _] })
+                return ordering is ColumnExpression position && position.Name == ordinal && position.TableAlias == table.Alias;
+            if (table is TableValuedFunctionExpression { Name: "json_each" })
+                return ordering is SqlUnaryExpression
+                {
+                    OperatorType: ExpressionType.Convert, Operand: ColumnExpression { Name: "key" } key
+                } && key.TableAlias == table.Alias;
+            return table is SelectExpression { Tables: [TableValuedFunctionExpression { Name: "json_each" } each] } inner
+                && ordering is ColumnExpression column && column.TableAlias == table.Alias
+                && inner.Projection.Any(p => p.Alias == column.Name && IsOrdinal(each, p.Expression));
+        }
+
+        protected override ShapedQueryExpression? TranslateElementAtOrDefault(ShapedQueryExpression source,
+            Expression index, bool returnDefault)
+        {
+            // OFFSET cannot reference an outer column. Filter by the original
+            // array position when no intervening operator has changed it.
+            if (source.QueryExpression is SelectExpression
+                {
+                    Tables: [var table], Predicate: null, GroupBy: [], Having: null, IsDistinct: false,
+                    Offset: null, Limit: null, Orderings: [{ IsAscending: true, Expression: var key }]
+                } select &&
+                table is ValuesExpression or TableValuedFunctionExpression && IsOrdinal(table, key) &&
+                TranslateExpression(index) is { } position)
+            {
+                var sql = RelationalDependencies.SqlExpressionFactory;
+                select.ApplyPredicate(sql.Equal(key, position));
+                select.ClearOrdering();
+                select.ApplyLimit(sql.Constant(1, RelationalDependencies.TypeMappingSource.GetMapping(typeof(int))));
+                return source;
+            }
+            return base.TranslateElementAtOrDefault(source, index, returnDefault);
+        }
+
         protected override ShapedQueryExpression? TranslatePrimitiveCollection(SqlExpression collection,
             IProperty? property, string alias)
         {
-            // Keep parameter lists on the native IN path. Stored arrays use
-            // json_each, whose key and value are both text in ZoneTree.Sql.
-            if (property?.GetElementType() is not { } element ||
-                collection.TypeMapping?.ElementTypeMapping is not RelationalTypeMapping mapping)
-                return null;
-
-            var type = Nullable.GetUnderlyingType(element.ClrType) ?? element.ClrType;
-            var text = RelationalDependencies.TypeMappingSource.GetMapping(typeof(string));
+            // EF.Parameter requests a single JSON parameter. Ordinary Contains
+            // queries retain the provider's native IN list binding.
             var sql = RelationalDependencies.SqlExpressionFactory;
+            if (collection is SqlParameterExpression)
+                collection = sql.ApplyDefaultTypeMapping(collection);
+            if (collection.TypeMapping?.ElementTypeMapping is not RelationalTypeMapping mapping) return null;
+            var element = property?.GetElementType();
+            var elementType = element?.ClrType ?? collection.Type.GetElementType() ??
+                (collection.Type.GetGenericArguments() is [var item] ? item : mapping.ClrType);
+            var type = Nullable.GetUnderlyingType(elementType) ?? elementType;
+            var text = RelationalDependencies.TypeMappingSource.GetMapping(typeof(string));
             var key = new ColumnExpression("key", alias, typeof(string), text, nullable: false);
-            var value = new ColumnExpression("value", alias, typeof(string), text, element.IsNullable);
+            var isNullable = element?.IsNullable ?? (!type.IsValueType || type != elementType);
+            var value = new ColumnExpression("value", alias, typeof(string), text, isNullable);
             var scalar = type == typeof(string) ? (SqlExpression)value : sql.Convert(value, type, mapping);
 #pragma warning disable EF1001
             var select = new SelectExpression([new TableValuedFunctionExpression(alias, "json_each", [collection])],
                 scalar, [(key, text.Comparer)], _context.SqlAliasManager);
 #pragma warning restore EF1001
             select.AppendOrdering(new OrderingExpression(sql.Convert(key, typeof(int), RelationalDependencies.TypeMappingSource.GetMapping(typeof(int))), ascending: true));
-            var nullable = element.ClrType;
+            var nullable = elementType;
             if (type.IsValueType && nullable == type && System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
                 nullable = typeof(Nullable<>).MakeGenericType(type);
             Expression shaper = new ProjectionBindingExpression(select, new ProjectionMember(), nullable);
-            if (element.ClrType != nullable) shaper = Expression.Convert(shaper, element.ClrType);
+            if (elementType != nullable) shaper = Expression.Convert(shaper, elementType);
             return new ShapedQueryExpression(select, shaper);
         }
     }

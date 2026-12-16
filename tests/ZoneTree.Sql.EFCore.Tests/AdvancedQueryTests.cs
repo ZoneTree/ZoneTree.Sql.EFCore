@@ -92,6 +92,36 @@ public partial class ProviderTests
     }
 
     [Test]
+    public async Task JsonScalarValuesUseTheirDocumentEncoding()
+    {
+        await using var db = Documents();
+        byte[] bytes = [0, 255];
+        db.AddRange(new Document { Info = new Details { Bytes = bytes, Escaped = "value" } }, new Document());
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var query = db.Documents.Where(d => d.Info.Bytes == bytes && d.Info.Escaped == "value");
+        Assert.That(await query.Select(d => d.Info.Bytes).SingleAsync(), Is.EqualTo(bytes));
+        Assert.That(db.Documents.Count(d => d.Info.Bytes.SequenceEqual(new byte[] { 0, 255 })), Is.EqualTo(1));
+        Assert.That(db.Documents.Count(d => d.Info.Bytes.Length == 2), Is.EqualTo(1));
+        Assert.That(db.Documents.Count(d => d.Info.Bytes.Length == 0), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task CollectionIndexAndSetOperationsKeepElementPositionsAndDistinctValues()
+    {
+        await using var db = Documents();
+        db.AddRange(new Document { Scores = [5, 6, 8], Info = new Details { Number = 1 } },
+            new Document { Scores = [3], Info = new Details { Number = 4 } });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        int[] values = [6, 8];
+        Assert.That(db.Documents.Count(d => values[d.Info.Number] == 8), Is.EqualTo(1));
+        Assert.That(db.Documents.Count(d => d.Scores[d.Info.Number] == 6), Is.EqualTo(1));
+        Assert.That(db.Documents.Count(d => d.Scores.Skip(1).Union(values).Count() == 2), Is.EqualTo(2));
+        Assert.That(await db.Documents.CountAsync(d => EF.Parameter(values).Contains(d.Scores[1])), Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task OwnedJsonCollectionPredicates()
     {
         await using var db = Documents();

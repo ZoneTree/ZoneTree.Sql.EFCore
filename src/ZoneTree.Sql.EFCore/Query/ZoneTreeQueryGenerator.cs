@@ -86,7 +86,9 @@ internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies depen
 
     protected override void GenerateSetOperationOperand(SetOperationBase operation, SelectExpression operand)
     {
-        if (operand.Limit == null && operand.Offset == null && operand.Tables is not [SetOperationBase])
+        // EF emits VALUES as SELECT ... UNION ALL VALUES (...). Keep those
+        // rows together when UNION, EXCEPT or INTERSECT is applied outside.
+        if (operand.Limit == null && operand.Offset == null && operand.Tables is not [SetOperationBase or ValuesExpression])
         {
             Visit(operand);
             return;
@@ -110,15 +112,16 @@ internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies depen
         {
             if (segment.PropertyName is { } name)
             {
-                if (name.IndexOfAny(['.', '[', ']', '"']) >= 0)
-                    throw new NotSupportedException("Unsupported JSON path component: " + name);
-                Sql.Append(".").Append(name.Replace("'", "''"));
+                if (name.Length == 0 || name.IndexOfAny(['.', '[', ']', '"']) >= 0)
+                    Sql.Append(".\"").Append(System.Text.Json.JsonEncodedText.Encode(name).ToString()).Append("\"");
+                else
+                    Sql.Append(".").Append(name.Replace("'", "''"));
             }
             else
             {
-                Sql.Append("[' || ");
+                Sql.Append("[' || (");
                 Visit(segment.ArrayIndex);
-                Sql.Append(" || ']");
+                Sql.Append(") || ']");
             }
         }
         Sql.Append("')");

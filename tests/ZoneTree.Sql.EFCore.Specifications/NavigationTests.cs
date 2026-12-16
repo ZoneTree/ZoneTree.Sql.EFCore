@@ -1,7 +1,7 @@
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.TestModels.ComplexNavigationsModel;
 using Microsoft.EntityFrameworkCore.TestUtilities;
-using static ZoneTree.Sql.EFCore.Specifications.NorthwindAssertions;
+using static ZoneTree.Sql.EFCore.Specifications.QueryAssertions;
 
 namespace ZoneTree.Sql.EFCore.Specifications;
 

@@ -5,10 +5,20 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Microsoft.Extensions.DependencyInjection;
+using Xunit;
 using ZoneTree.Sql.Client;
 using ZoneTree.Sql.Server;
 
 namespace ZoneTree.Sql.EFCore.Specifications;
+
+// EF translates these correlated selections to APPLY, which ZoneTree does
+// not implement. Assert the exact unsupported operation for each query shape.
+internal static class QueryAssertions
+{
+    internal static async Task RequiresApply(Func<Task> query, string kind)
+        => Assert.Equal($"ZoneTree.Sql does not support {kind} APPLY.",
+            (await Assert.ThrowsAsync<NotSupportedException>(query)).Message);
+}
 
 internal sealed class StoreFactory : RelationalTestStoreFactory
 {
@@ -21,11 +31,12 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
 
     private sealed class Store : RelationalTestStore
     {
-        private readonly ZoneTreeSqlServer? _server;
-        private readonly ZoneTreeSqlDatabase? _database;
+        private bool _initialized;
+        private ZoneTreeSqlServer? _server;
+        private ZoneTreeSqlDatabase? _database;
 
         public Store(string name, bool shared)
-            : this(name, shared, Open()) { }
+            : this(name, shared, Open(name)) { }
 
         private Store(string name, bool shared, (DbConnection Connection, ZoneTreeSqlServer? Server, ZoneTreeSqlDatabase? Database) host)
             : base(name, shared, host.Connection)
@@ -34,18 +45,29 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
             _database = host.Database;
         }
 
-        private static (DbConnection, ZoneTreeSqlServer?, ZoneTreeSqlDatabase?) Open()
+        private static (DbConnection, ZoneTreeSqlServer?, ZoneTreeSqlDatabase?) Open(string name)
         {
             if (Environment.GetEnvironmentVariable("ZONETREE_SPEC_SERVER") != "1")
-                return (new ZoneTreeSqlConnection("Data Source=:memory:"), null, null);
+            {
+                var local = name == nameof(Transactions)
+                    ? $"Data Source={Guid.NewGuid():N};Mode=Memory;Cache=Shared"
+                    : "Data Source=:memory:";
+                return (new ZoneTreeSqlConnection(local), null, null);
+            }
 
+            var (connection, server, database) = StartServer();
+            return (new ZoneTreeSqlClientConnection(connection), server, database);
+        }
+
+        private static (string Connection, ZoneTreeSqlServer Server, ZoneTreeSqlDatabase Database) StartServer()
+        {
             var db = ZoneTreeSqlDatabase.OpenInMemory();
             var options = new ZoneTreeSqlServerOptions();
             options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 0));
             options.Databases["main"] = db;
             var server = ZoneTreeSqlServer.StartAsync(options).AsTask().GetAwaiter().GetResult();
             var port = ((IPEndPoint)server.LocalEndPoints[0]).Port;
-            return (new ZoneTreeSqlClientConnection($"Server=127.0.0.1;Port={port};Database=main;Pooling=false"), server, db);
+            return ($"Server=127.0.0.1;Port={port};Database=main;Pooling=false", server, db);
         }
 
         public override DbContextOptionsBuilder AddProviderOptions(DbContextOptionsBuilder builder)
@@ -59,6 +81,19 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
         protected override async Task InitializeAsync(Func<DbContext> createContext, Func<DbContext, Task>? seed,
             Func<DbContext, Task>? clean)
         {
+            // The non-shared suites reuse a test store for unrelated models.
+            // Retain the connection object already captured by the context factory.
+            if (!Shared && _initialized)
+            {
+                await Connection.CloseAsync();
+                if (_server != null)
+                {
+                    await _server.DisposeAsync();
+                    _database!.Dispose();
+                    (Connection.ConnectionString, _server, _database) = StartServer();
+                }
+            }
+            _initialized = true;
             await OpenConnectionAsync();
             await using var context = createContext();
             if (clean != null) await clean(context);

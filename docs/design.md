@@ -15,6 +15,12 @@ Thread-safety checks remain enabled by default. The scoped concurrency detector 
 
 The embedded driver pools databases by path. The client driver pools server sessions. An owned private memory store stays open across EF commands and closes on pool reset or disposal.
 
+### Collection translation
+
+Ordinary list membership can use native `IN` binding. When EF requests one serialized parameter, the provider uses EF's collection mapping and exposes the elements through `json_each`. The engine returns text for keys and values. The provider converts the key to an integer for ordering and casts each value to its mapped type.
+
+An array index can depend on the outer row. ZoneTree cannot resolve that row inside `OFFSET`, so the translator filters on the original ordinal for an unfiltered collection in its natural order. Filtering, sorting or paging can change element positions. Those queries retain EF's normal translation. For set operations, the generator groups the `UNION ALL` rows of a values list inside one operand so that the enclosing operation applies to every row.
+
 ## Precompiled queries
 
 EF's precompiler constructs standard relational commands directly. `CommandConstantFactory` recognizes EF's command and input parameter constructors and keeps the original type mapping expressions. The generated C# calls public provider factories once per template. Unknown shapes retain EF's resolver. The terminal reader uses the generated row shaper directly and checks the current connection options, execution strategy and command logging before each read. EF handles buffered, tracked and split queries.
