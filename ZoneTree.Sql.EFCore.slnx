@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ZoneTree.Sql.EFCore/ZoneTree.Sql.EFCore.csproj" />
+    <Project Path="src/ZoneTree.Sql.EFCore.Server/ZoneTree.Sql.EFCore.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ZoneTree.Sql.EFCore.Specifications/ZoneTree.Sql.EFCore.Specifications.csproj" />
+    <Project Path="tests/ZoneTree.Sql.EFCore.Tests/ZoneTree.Sql.EFCore.Tests.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/ZoneTree.Sql.EFCore.Benchmarks/ZoneTree.Sql.EFCore.Benchmarks.csproj" />
+  </Folder>
+</Solution>

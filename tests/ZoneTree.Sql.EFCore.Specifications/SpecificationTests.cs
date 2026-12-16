@@ -1,0 +1,121 @@
+using System.Data.Common;
+using System.Net;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.TestUtilities;
+using Microsoft.Extensions.DependencyInjection;
+using ZoneTree.Sql.Client;
+using ZoneTree.Sql.Server;
+
+namespace ZoneTree.Sql.EFCore.Specifications;
+
+internal sealed class StoreFactory : RelationalTestStoreFactory
+{
+    internal static readonly StoreFactory Instance = new();
+    public override TestStore Create(string storeName) => new Store(storeName, false);
+    public override TestStore GetOrCreate(string storeName) => new Store(storeName, true);
+
+    public override IServiceCollection AddProviderServices(IServiceCollection services)
+        => services.AddEntityFrameworkZoneTreeSql();
+
+    private sealed class Store : RelationalTestStore
+    {
+        private readonly ZoneTreeSqlServer? _server;
+        private readonly ZoneTreeSqlDatabase? _database;
+
+        public Store(string name, bool shared)
+            : this(name, shared, Open()) { }
+
+        private Store(string name, bool shared, (DbConnection Connection, ZoneTreeSqlServer? Server, ZoneTreeSqlDatabase? Database) host)
+            : base(name, shared, host.Connection)
+        {
+            _server = host.Server;
+            _database = host.Database;
+        }
+
+        private static (DbConnection, ZoneTreeSqlServer?, ZoneTreeSqlDatabase?) Open()
+        {
+            if (Environment.GetEnvironmentVariable("ZONETREE_SPEC_SERVER") != "1")
+                return (new ZoneTreeSqlConnection("Data Source=:memory:"), null, null);
+
+            var db = ZoneTreeSqlDatabase.OpenInMemory();
+            var options = new ZoneTreeSqlServerOptions();
+            options.EndPoints.Add(new IPEndPoint(IPAddress.Loopback, 0));
+            options.Databases["main"] = db;
+            var server = ZoneTreeSqlServer.StartAsync(options).AsTask().GetAwaiter().GetResult();
+            var port = ((IPEndPoint)server.LocalEndPoints[0]).Port;
+            return (new ZoneTreeSqlClientConnection($"Server=127.0.0.1;Port={port};Database=main;Pooling=false"), server, db);
+        }
+
+        public override DbContextOptionsBuilder AddProviderOptions(DbContextOptionsBuilder builder)
+            => Connection is ZoneTreeSqlConnection local
+                ? builder.UseZoneTreeSql(local, Configure)
+                : builder.UseZoneTreeSqlServer((ZoneTreeSqlClientConnection)Connection, Configure);
+
+        private static void Configure(ZoneTreeSqlDbContextOptionsBuilder options)
+            => options.UseQuerySplittingBehavior(QuerySplittingBehavior.SingleQuery);
+
+        protected override async Task InitializeAsync(Func<DbContext> createContext, Func<DbContext, Task>? seed,
+            Func<DbContext, Task>? clean)
+        {
+            await OpenConnectionAsync();
+            await using var context = createContext();
+            if (clean != null) await clean(context);
+            await context.Database.EnsureCreatedAsync();
+            if (seed != null) await seed(context);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await base.DisposeAsync();
+            if (_server != null) await _server.DisposeAsync();
+            _database?.Dispose();
+        }
+    }
+}
+
+public sealed class MusicStore(MusicStore.FixtureType fixture) : MusicStoreTestBase<MusicStore.FixtureType>(fixture)
+{
+    public sealed class FixtureType : MusicStoreFixtureBase
+    {
+        protected override ITestStoreFactory TestStoreFactory => StoreFactory.Instance;
+    }
+}
+
+public sealed class ConferencePlanner(ConferencePlanner.FixtureType fixture)
+    : ConferencePlannerTestBase<ConferencePlanner.FixtureType>(fixture)
+{
+    protected override void UseTransaction(DatabaseFacade facade, IDbContextTransaction transaction)
+        => facade.UseTransaction(transaction.GetDbTransaction());
+
+    public sealed class FixtureType : ConferencePlannerFixtureBase
+    {
+        protected override ITestStoreFactory TestStoreFactory => StoreFactory.Instance;
+    }
+}
+
+public sealed class FieldAccess(FieldAccess.FixtureType fixture) : FieldMappingTestBase<FieldAccess.FixtureType>(fixture)
+{
+    protected override void UseTransaction(DatabaseFacade facade, IDbContextTransaction transaction)
+        => facade.UseTransaction(transaction.GetDbTransaction());
+
+    public sealed class FixtureType : FieldMappingFixtureBase
+    {
+        protected override ITestStoreFactory TestStoreFactory => StoreFactory.Instance;
+    }
+}
+
+public sealed class ConvertedKeys(ConvertedKeys.FixtureType fixture)
+    : KeysWithConvertersTestBase<ConvertedKeys.FixtureType>(fixture)
+{
+    public sealed class FixtureType : KeysWithConvertersFixtureBase
+    {
+#if NET10_0
+        // EF 10 treats the suite's enumerable key wrappers as collections.
+        public override DbContextOptionsBuilder AddOptions(DbContextOptionsBuilder builder)
+            => base.AddOptions(builder).ConfigureWarnings(w => w.Log(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.CollectionWithoutComparer));
+#endif
+        protected override ITestStoreFactory TestStoreFactory => StoreFactory.Instance;
+    }
+}

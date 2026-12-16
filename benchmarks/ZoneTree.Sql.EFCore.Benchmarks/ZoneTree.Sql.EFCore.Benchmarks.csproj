@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <DefineConstants Condition="'$(ZoneTreeSqlRoot)' != ''">$(DefineConstants);LOCAL_MAPPER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/ZoneTree.Sql.EFCore.Server/ZoneTree.Sql.EFCore.Server.csproj" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="$(EFCoreVersion)" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" Condition="'$(EFCoreMajor)' == '11'" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" Condition="'$(EFCoreMajor)' == '10'" />
+    <PackageReference Include="ZoneTree.Sql.Server" Version="$(ZoneTreeSqlVersion)" Condition="'$(ZoneTreeSqlRoot)' == ''" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(ZoneTreeSqlRoot)' != ''">
+    <ProjectReference Include="$(ZoneTreeSqlRoot)/ZoneTree.Sql.Server/src/ZoneTree.Sql.Server/ZoneTree.Sql.Server.csproj" />
+    <ProjectReference Include="$(ZoneTreeSqlRoot)/ZoneTree.Sql/src/ZoneTree.Sql.Mapper/ZoneTree.Sql.Mapper.csproj" />
+    <ProjectReference Include="$(ZoneTreeSqlRoot)/ZoneTree.Sql/src/ZoneTree.Sql.Mapper.Generator/ZoneTree.Sql.Mapper.Generator.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

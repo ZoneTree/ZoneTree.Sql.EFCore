@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Entity Framework Core relational provider for ZoneTree.Sql.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="[$(EFCoreVersion),$([MSBuild]::Add($(EFCoreMajor),1)).0.0-a)" />
+    <PackageReference Include="ZoneTree.Sql" Version="$(ZoneTreeSqlVersion)" Condition="'$(ZoneTreeSqlRoot)' == ''" />
+    <ProjectReference Include="$(ZoneTreeSqlRoot)/ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj" Condition="'$(ZoneTreeSqlRoot)' != ''" />
+    <InternalsVisibleTo Include="ZoneTree.Sql.EFCore.Server" />
+  </ItemGroup>
+</Project>

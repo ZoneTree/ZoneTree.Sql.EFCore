@@ -1,0 +1,42 @@
+using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
+
+namespace Microsoft.Extensions.DependencyInjection;
+
+public static class ZoneTreeSqlServiceCollectionExtensions
+{
+    public static IServiceCollection AddEntityFrameworkZoneTreeSql(this IServiceCollection services)
+    {
+        new EntityFrameworkRelationalServicesBuilder(services)
+            .TryAdd<LoggingDefinitions, Definitions>()
+            .TryAdd<IDatabaseProvider, DatabaseProvider<ZoneTreeSqlOptionsExtension>>()
+            .TryAdd<IProviderConventionSetBuilder, Conventions>()
+            .TryAdd<IModelValidator, ZoneTreeModelValidator>()
+            .TryAdd<IRelationalConnection, ZoneTreeConnection>()
+            .TryAdd<IRelationalCommandBuilderFactory, CommandBuilderFactory>()
+            .TryAdd<IRelationalDatabaseCreator, ZoneTreeDatabaseCreator>()
+            .TryAdd<IRelationalTypeMappingSource, ZoneTreeTypeMappingSource>()
+            .TryAdd<ISqlGenerationHelper, SqlHelper>()
+            .TryAdd<IQuerySqlGeneratorFactory, ZoneTreeQueryGeneratorFactory>()
+            .TryAdd<IMemberTranslatorProvider, Members>()
+            .TryAdd<IMethodCallTranslatorProvider, Methods>()
+            .TryAdd<IRelationalParameterBasedSqlProcessorFactory, ProcessorFactory>()
+            .TryAdd<IUpdateSqlGenerator, WriteGenerator>()
+            .TryAdd<IModificationCommandBatchFactory, BatchFactory>()
+            .TryAdd<IHistoryRepository, ZoneTreeHistoryRepository>()
+            .TryAdd<IMigrationsSqlGenerator, ZoneTreeMigrationsSqlGenerator>()
+            .TryAddCoreServices();
+        return services;
+    }
+
+    private sealed class Definitions : RelationalLoggingDefinitions;
+
+    private sealed class Conventions(ProviderConventionSetBuilderDependencies dependencies,
+        RelationalConventionSetBuilderDependencies relational)
+        : RelationalConventionSetBuilder(dependencies, relational);
+
+    private sealed class SqlHelper(RelationalSqlGenerationHelperDependencies dependencies)
+        : RelationalSqlGenerationHelper(dependencies)
+    {
+        public override string StartTransactionStatement => "BEGIN TRANSACTION;";
+    }
+}

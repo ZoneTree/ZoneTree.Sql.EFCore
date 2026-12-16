@@ -1,0 +1,53 @@
+using ZoneTree.Sql.Types;
+
+namespace ZoneTree.Sql.EFCore;
+
+internal sealed class EmbeddedReader : NativeReader
+{
+    private readonly ZoneTreeSqlSession.StatementLease _lease;
+    private readonly ZoneTreeSqlStatement _statement;
+
+    internal EmbeddedReader(DbConnection connection, string sql, TimeSpan timeout)
+    {
+        _lease = ((ZoneTreeSqlConnection)connection).NativeSession.LeaseStatement(sql);
+        _statement = _lease.Statement;
+        _statement.Timeout = timeout;
+    }
+
+    internal override void Bind(string name, object? value) => _statement.Bind(name, value);
+    protected override bool Step() => _statement.Step();
+    protected override ValueTask<bool> StepAsync(CancellationToken token) => _statement.StepAsync(token);
+    protected override ValueTask ReleaseAsync()
+    {
+        _lease.Dispose();
+        return default;
+    }
+
+    public override int FieldCount
+    {
+        get { EnsureMetadata(); return _statement.ColumnCount; }
+    }
+    protected override SqlType ColumnType(int ordinal)
+    {
+        EnsureMetadata();
+        return _statement.GetColumnType(ordinal);
+    }
+    public override string GetName(int ordinal)
+    {
+        EnsureMetadata();
+        return _statement.GetName(ordinal);
+    }
+    public override string GetDataTypeName(int ordinal)
+    {
+        EnsureMetadata();
+        return _statement.GetDeclaredType(ordinal);
+    }
+    public override bool IsDBNull(int ordinal) => _statement.IsNull(ordinal);
+    public override long GetInt64(int ordinal) => _statement.GetInt64(ordinal);
+    public override int GetInt32(int ordinal) => _statement.GetInt32(ordinal);
+    public override decimal GetDecimal(int ordinal) => _statement.GetDecimal(ordinal);
+    public override double GetDouble(int ordinal) => _statement.GetDouble(ordinal);
+    public override string GetString(int ordinal) => _statement.GetString(ordinal);
+    protected override byte[] Blob(int ordinal) => _statement.GetBlob(ordinal);
+    protected override SqlValue Value(int ordinal) => _statement.GetValue(ordinal);
+}

@@ -1,0 +1,106 @@
+using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+
+namespace ZoneTree.Sql.EFCore;
+
+internal sealed class ZoneTreeQueryGeneratorFactory(QuerySqlGeneratorDependencies dependencies) : IQuerySqlGeneratorFactory
+{
+    public QuerySqlGenerator Create() => new ZoneTreeQueryGenerator(dependencies);
+}
+
+internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies dependencies) : QuerySqlGenerator(dependencies)
+{
+    private readonly HashSet<string> _parameters = [];
+
+    protected override Expression VisitSqlParameter(SqlParameterExpression parameter)
+        => Parameter(parameter, false);
+
+    private Expression Parameter(SqlParameterExpression parameter, bool collection)
+    {
+        var name = Dependencies.SqlGenerationHelper.GenerateParameterName(parameter.Name);
+        if (_parameters.Add(name))
+            Sql.AddParameter(new QueryParameter(parameter.InvariantName, name, parameter.TypeMapping!, parameter.IsNullable, collection));
+        Sql.Append(name);
+        return parameter;
+    }
+
+    protected override void GenerateIn(InExpression expression, bool negated)
+    {
+        if (expression.ValuesParameter == null)
+        {
+            base.GenerateIn(expression, negated);
+            return;
+        }
+        // A non-null string absent from a list containing NULL must still
+        // produce false. Apply NOT after normalizing the SQL unknown result.
+        var compensate = expression.ValuesParameter.TypeMapping?.ElementTypeMapping?.ClrType == typeof(string);
+        if (compensate) Sql.Append(negated ? "NOT COALESCE(" : "COALESCE(");
+        Visit(expression.Item);
+        Sql.Append(!compensate && negated ? " NOT IN " : " IN ");
+        Parameter(expression.ValuesParameter, true);
+        if (compensate) Sql.Append(", 0)");
+    }
+
+    protected override string GetOperator(SqlBinaryExpression expression)
+        => expression.OperatorType == ExpressionType.Add && expression.Type == typeof(string)
+            ? " || " : base.GetOperator(expression);
+
+    protected override void GenerateLimitOffset(SelectExpression select)
+    {
+        if (select.Limit == null && select.Offset == null) return;
+        Sql.AppendLine().Append("LIMIT ");
+        if (select.Limit == null) Sql.Append("-1");
+        else Visit(select.Limit);
+        if (select.Offset == null) return;
+        Sql.Append(" OFFSET ");
+        Visit(select.Offset);
+    }
+
+    protected override void GenerateSetOperationOperand(SetOperationBase operation, SelectExpression operand)
+    {
+        if (operand.Limit == null && operand.Offset == null && operand.Tables is not [SetOperationBase])
+        {
+            Visit(operand);
+            return;
+        }
+        Sql.Append("SELECT * FROM (");
+        Visit(operand);
+        Sql.Append(")");
+    }
+
+    protected override Expression VisitJsonScalar(JsonScalarExpression expression)
+    {
+        if (expression.Path.Count == 0) return Visit(expression.Json);
+        // json_extract returns text for scalar leaves, even for JSON numbers.
+        var storeType = expression.TypeMapping?.StoreType;
+        var cast = storeType != null && storeType is not ("TEXT" or "JSON");
+        if (cast) Sql.Append("CAST(");
+        Sql.Append("json_extract(");
+        Visit(expression.Json);
+        Sql.Append(", '$");
+        foreach (var segment in expression.Path)
+        {
+            if (segment.PropertyName is { } name)
+            {
+                if (name.IndexOfAny(['.', '[', ']', '"']) >= 0)
+                    throw new NotSupportedException("Unsupported JSON path component: " + name);
+                Sql.Append(".").Append(name.Replace("'", "''"));
+            }
+            else
+            {
+                Sql.Append("[' || ");
+                Visit(segment.ArrayIndex);
+                Sql.Append(" || ']");
+            }
+        }
+        Sql.Append("')");
+        if (cast) Sql.Append(" AS ").Append(storeType!).Append(")");
+        return expression;
+    }
+
+    protected override Expression VisitCrossApply(CrossApplyExpression expression)
+        => throw new NotSupportedException("ZoneTree.Sql does not support CROSS APPLY.");
+
+    protected override Expression VisitOuterApply(OuterApplyExpression expression)
+        => throw new NotSupportedException("ZoneTree.Sql does not support OUTER APPLY.");
+}

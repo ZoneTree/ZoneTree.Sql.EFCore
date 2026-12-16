@@ -1,0 +1,28 @@
+<Project>
+  <PropertyGroup>
+    <EFCoreMajor Condition="'$(EFCoreMajor)' == ''">11</EFCoreMajor>
+    <TargetFramework>net$(EFCoreMajor).0</TargetFramework>
+    <EFCoreVersion Condition="'$(EFCoreMajor)' == '11'">11.0.1</EFCoreVersion>
+    <EFCoreVersion Condition="'$(EFCoreMajor)' == '10'">10.0.16</EFCoreVersion>
+    <ZoneTreeSqlVersion>1.0.7</ZoneTreeSqlVersion>
+    <Version>$(EFCoreMajor).0.0-preview.1</Version>
+    <LangVersion>15.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Copyright>Ahmed Yasin Koculu</Copyright>
+    <Authors>Ahmed Yasin Koculu</Authors>
+    <Company>ZoneTree</Company>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <IsPackable>false</IsPackable>
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+
+  <!-- A source checkout may sit beside the drivers or in a 3rd/ subdirectory. -->
+  <PropertyGroup Condition="'$(UsePackages)' != 'true' and '$(ZoneTreeSqlRoot)' == ''">
+    <ZoneTreeSqlRoot Condition="Exists('$(MSBuildThisFileDirectory)../ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj') and
+                                Exists('$(MSBuildThisFileDirectory)../ZoneTree.Sql.Server/src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj')">$(MSBuildThisFileDirectory)..</ZoneTreeSqlRoot>
+    <ZoneTreeSqlRoot Condition="'$(ZoneTreeSqlRoot)' == '' and
+                                Exists('$(MSBuildThisFileDirectory)../../ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj') and
+                                Exists('$(MSBuildThisFileDirectory)../../ZoneTree.Sql.Server/src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj')">$(MSBuildThisFileDirectory)../..</ZoneTreeSqlRoot>
+  </PropertyGroup>
+</Project>
