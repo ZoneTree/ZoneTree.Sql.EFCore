@@ -13,6 +13,56 @@ internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies depen
 {
     private readonly HashSet<string> _parameters = [];
 
+    protected override Expression VisitUpdate(UpdateExpression update)
+    {
+        var select = update.SelectExpression;
+        if (select.Tables.Count <= 2)
+            return base.VisitUpdate(update);
+
+        // The UPDATE target is visible to WHERE but not to ON in the FROM
+        // clause. EF already lifts the target and the first source predicate.
+        // TPT adds further inner joins, even after EF pushes down the source.
+        TableExpressionBase[]? tables = null;
+        var predicate = select.Predicate;
+        var target = new TargetReference(update.Table.Alias);
+        for (var i = 2; i < select.Tables.Count; i++)
+        {
+            if (select.Tables[i] is not InnerJoinExpression join || join.Table.Alias == update.Table.Alias
+                || !target.IsReferencedBy(join.JoinPredicate))
+                continue;
+
+            tables ??= select.Tables.ToArray();
+            tables[i] = new CrossJoinExpression(join.Table);
+            predicate = predicate == null ? join.JoinPredicate
+                : new SqlBinaryExpression(ExpressionType.AndAlso, predicate, join.JoinPredicate, typeof(bool), predicate.TypeMapping);
+        }
+
+        if (tables == null)
+            return base.VisitUpdate(update);
+
+        var rewritten = select.Update(tables, predicate, select.GroupBy, select.Having,
+            select.Projection, select.Orderings, select.Offset, select.Limit);
+        return base.VisitUpdate(update.Update(rewritten, update.ColumnValueSetters));
+    }
+
+    private sealed class TargetReference(string alias) : ExpressionVisitor
+    {
+        private bool _found;
+
+        public bool IsReferencedBy(SqlExpression predicate)
+        {
+            _found = false;
+            Visit(predicate);
+            return _found;
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is ColumnExpression column && column.TableAlias == alias) _found = true;
+            return _found ? node : base.VisitExtension(node);
+        }
+    }
+
     protected override Expression VisitSqlFunction(SqlFunctionExpression function)
     {
         if (function is not { IsBuiltIn: true, Name: "<<" or ">>" or "REGEXP", Arguments: [var left, var right] })

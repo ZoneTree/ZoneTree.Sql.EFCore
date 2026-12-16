@@ -1,10 +1,13 @@
 using System.Data.Common;
 using System.Net;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using ZoneTree.Sql.Client;
 using ZoneTree.Sql.Server;
@@ -23,6 +26,34 @@ internal static class QueryAssertions
 internal sealed class StoreFactory : RelationalTestStoreFactory
 {
     internal static readonly StoreFactory Instance = new();
+    internal static readonly bool Server = Flag("ZONETREE_SPEC_SERVER", false);
+    internal static readonly bool Native = Flag("ZONETREE_SPEC_NATIVE", true);
+
+    private static bool Flag(string name, bool fallback)
+        => Environment.GetEnvironmentVariable(name) switch
+        {
+            null => fallback,
+            "1" => true,
+            "0" => false,
+            _ => throw new InvalidOperationException($"Set {name} to 0 or 1.")
+        };
+
+    internal static void Configure(ZoneTreeSqlDbContextOptionsBuilder options)
+        => options.UseNativeQueries(Native).UseQuerySplittingBehavior(QuerySplittingBehavior.SingleQuery);
+
+    // TestSqlLoggerFactory normally captures every command even when the
+    // fixture did not request it. Command logging disables native readers.
+    public override ListLoggerFactory CreateListLoggerFactory(Func<string, bool> shouldLogCategory)
+        => Native && !shouldLogCategory(DbLoggerCategory.Database.Command.Name)
+            ? new NativeLoggerFactory(shouldLogCategory)
+            : base.CreateListLoggerFactory(shouldLogCategory);
+
+    private sealed class NativeLoggerFactory(Func<string, bool> shouldLogCategory) : TestSqlLoggerFactory(shouldLogCategory)
+    {
+        public override ILogger CreateLogger(string categoryName)
+            => categoryName == DbLoggerCategory.Database.Command.Name ? NullLogger.Instance : base.CreateLogger(categoryName);
+    }
+
     public override TestStore Create(string storeName) => new Store(storeName, false);
     public override TestStore GetOrCreate(string storeName) => new Store(storeName, true);
 
@@ -48,7 +79,7 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
 
         private static (DbConnection, ZoneTreeSqlServer?, ZoneTreeSqlDatabase?) Open(string name)
         {
-            if (Environment.GetEnvironmentVariable("ZONETREE_SPEC_SERVER") != "1")
+            if (!Server)
             {
                 var local = name is nameof(Transactions) or nameof(EntitySql)
                     ? $"Data Source={Guid.NewGuid():N};Mode=Memory;Cache=Shared"
@@ -76,9 +107,6 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
                 ? builder.UseZoneTreeSql(local, Configure)
                 : builder.UseZoneTreeSqlServer((ZoneTreeSqlClientConnection)Connection, Configure);
 
-        private static void Configure(ZoneTreeSqlDbContextOptionsBuilder options)
-            => options.UseQuerySplittingBehavior(QuerySplittingBehavior.SingleQuery);
-
         protected override async Task InitializeAsync(Func<DbContext> createContext, Func<DbContext, Task>? seed,
             Func<DbContext, Task>? clean)
         {
@@ -104,7 +132,9 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
             await OpenConnectionAsync();
             await using var context = createContext();
             if (clean != null) await clean(context);
-            await context.Database.EnsureCreatedAsync();
+            // The migrations fixture must start with an empty catalog.
+            if (context is not Microsoft.EntityFrameworkCore.Migrations.MigrationsInfrastructureFixtureBase.MigrationsContext)
+                await context.Database.EnsureCreatedAsync();
             if (seed != null) await seed(context);
         }
 
@@ -120,6 +150,27 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
 
 public sealed class MusicStore(MusicStore.FixtureType fixture) : MusicStoreTestBase<MusicStore.FixtureType>(fixture)
 {
+    [Fact]
+    public void ConfiguredReaderIsUsedAfterDiagnosticsWarmup()
+    {
+        using var context = CreateContext();
+        var command = context.GetService<IRelationalCommandBuilderFactory>().Create().Append("SELECT 1").Build();
+        var parameters = new RelationalCommandParameterObject(context.GetService<IRelationalConnection>(),
+            null, null, context, context.GetService<IRelationalCommandDiagnosticsLogger>(), CommandSource.LinqQuery);
+
+        // EF probes command and reader diagnostics on first use.
+        using (var first = command.ExecuteReader(parameters))
+            Assert.True(first.Read());
+
+        using var next = command.ExecuteReader(parameters);
+        var expected = StoreFactory.Native
+            ? StoreFactory.Server ? "ServerReader" : "EmbeddedReader"
+            : StoreFactory.Server ? "ZoneTreeSqlClientDataReader" : "ZoneTreeSqlDataReader";
+        Assert.Equal(expected, next.DbDataReader.GetType().Name);
+        Assert.True(next.Read());
+        Assert.Equal(1, next.DbDataReader.GetInt32(0));
+    }
+
     public sealed class FixtureType : MusicStoreFixtureBase
     {
         protected override ITestStoreFactory TestStoreFactory => StoreFactory.Instance;

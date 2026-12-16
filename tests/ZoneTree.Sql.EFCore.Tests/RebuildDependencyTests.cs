@@ -1,4 +1,6 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using NUnit.Framework;
@@ -90,14 +92,35 @@ public sealed class RenameNodeMigration : Migration
 
 public partial class ProviderTests
 {
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task RebuildWithRenamePreservesSelfReferencesAndModeledDependents(bool script)
+    private sealed class DowngradeConflict : DbCommandInterceptor
+    {
+        public int Attempts { get; private set; }
+
+        public override int NonQueryExecuted(DbCommand command, CommandExecutedEventData eventData, int result)
+        {
+            // The schema changes and the history delete have both run. EF
+            // must roll them back together before replaying the downgrade.
+            if (command.CommandText.StartsWith("DELETE FROM \"__EFMigrationsHistory\"", StringComparison.Ordinal)
+                && ++Attempts == 1)
+                throw new ZoneTreeSqlException(ZoneTreeSqlErrorCode.Busy, "downgrade conflict");
+            return result;
+        }
+    }
+
+    [TestCase(true, false)]
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    public async Task RebuildWithRenamePreservesSelfReferencesAndModeledDependents(bool script, bool injectConflict)
     {
         const string start = "20260401000000_Tree", end = "20260402000000_RenameNode";
         var builder = new DbContextOptionsBuilder<NodeContext>();
         if (server) builder.UseZoneTreeSqlServer(_connection, o => o.UseNativeQueries(native));
         else builder.UseZoneTreeSql(_connection, o => o.UseNativeQueries(native));
+        // Back-to-back rebuilds can race background cleanup of dropped storage.
+        // Opt into replay for the transaction owned by the migrator.
+        if (!script) new ZoneTreeSqlDbContextOptionsBuilder(builder).EnableConflictRetries();
+        var conflict = new DowngradeConflict();
+        if (injectConflict) builder.AddInterceptors(conflict);
         await using var context = new NodeContext(builder.Options);
         var db = context.Database;
         var migrator = context.GetService<IMigrator>();
@@ -122,6 +145,9 @@ public partial class ProviderTests
             Is.EqualTo(new[] { "renamed", "inserted" }));
         if (script) db.ExecuteSqlRaw(migrator.GenerateScript(end, start));
         else db.Migrate(start);
+
+        if (injectConflict) Assert.That(conflict.Attempts, Is.GreaterThanOrEqualTo(2));
+        Assert.That(db.GetAppliedMigrations(), Is.EqualTo(new[] { start }));
 
         Assert.That(db.SqlQueryRaw<string>("SELECT Caption AS Value FROM Nodes WHERE Id=9").Single(), Is.EqualTo("renamed"));
         Assert.That(db.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM sqlite_master WHERE name='CustomName'").Single(), Is.EqualTo(1));

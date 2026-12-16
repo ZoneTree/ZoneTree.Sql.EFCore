@@ -33,7 +33,7 @@ public partial class ProviderTests
     }
 
     private sealed class ClientFirst { public int Id { get; set; } }
-    private sealed class Generated { public int Id { get; set; } public int Data { get; set; } }
+    private sealed class Generated { public int Id { get; set; } public int? Data { get; set; } }
     private sealed class ClientLast { public int Id { get; set; } }
 
     private sealed class MixedContext(DbContextOptions<MixedContext> options) : DbContext(options)
@@ -41,19 +41,49 @@ public partial class ProviderTests
         protected override void OnModelCreating(ModelBuilder builder)
         {
             builder.Entity<ClientFirst>().ToTable("A;first").Property(x => x.Id).ValueGeneratedNever();
-            builder.Entity<Generated>().ToTable("B;middle");
+            builder.Entity<Generated>().ToTable("B;middle").Property(x => x.Data).IsConcurrencyToken();
             builder.Entity<ClientLast>().ToTable("C;last").Property(x => x.Id).ValueGeneratedNever();
         }
+    }
+
+    private MixedContext CreateMixedContext()
+    {
+        var builder = new DbContextOptionsBuilder<MixedContext>();
+        if (server) builder.UseZoneTreeSqlServer(_connection, b => b.UseNativeQueries(native));
+        else builder.UseZoneTreeSql(_connection, b => b.UseNativeQueries(native));
+        return new MixedContext(builder.Options);
+    }
+
+    [TestCase(true), TestCase(false)]
+    public async Task NullConcurrencyTokensUseIsNullInSingleAndBatchedWrites(bool useAsync)
+    {
+        await using var db = CreateMixedContext();
+        db.Database.ExecuteSqlRaw(db.Database.GenerateCreateScript());
+        var first = new Generated();
+        var second = new Generated();
+        db.AddRange(first, second);
+        await db.SaveChangesAsync();
+
+        first.Data = 10;
+        Assert.That(useAsync ? await db.SaveChangesAsync() : db.SaveChanges(), Is.EqualTo(1));
+        first.Data = null;
+        db.Remove(second);
+        Assert.That(useAsync ? await db.SaveChangesAsync() : db.SaveChanges(), Is.EqualTo(2));
+        Assert.That(db.Set<Generated>().AsNoTracking().Single().Data, Is.Null);
+
+        // A concurrent writer makes the original IS NULL predicate false.
+        await db.Set<Generated>().ExecuteUpdateAsync(s => s.SetProperty(x => x.Data, 20));
+        db.Remove(first);
+        if (useAsync) Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => db.SaveChangesAsync());
+        else Assert.Throws<DbUpdateConcurrencyException>(() => db.SaveChanges());
+        Assert.That(db.Set<Generated>().AsNoTracking().Single().Data, Is.EqualTo(20));
     }
 
     [TestCase(true)]
     [TestCase(false)]
     public async Task NativeBatchExecutesLeadingAndTrailingNonQueries(bool useAsync)
     {
-        var builder = new DbContextOptionsBuilder<MixedContext>();
-        if (server) builder.UseZoneTreeSqlServer(_connection, b => b.UseNativeQueries(native));
-        else builder.UseZoneTreeSql(_connection, b => b.UseNativeQueries(native));
-        await using var db = new MixedContext(builder.Options);
+        await using var db = CreateMixedContext();
         db.Database.ExecuteSqlRaw(db.Database.GenerateCreateScript());
         var first = new Generated { Data = 10 };
         var second = new Generated { Data = 20 };

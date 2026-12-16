@@ -16,6 +16,67 @@ public partial class ProviderTests
     }
 
     [Test]
+    public async Task MultiJoinUpdateBindsTheTargetAndBothSources()
+    {
+        var source = new Product { Name = "source", Revision = 20 };
+        _db.Add(source);
+        await _db.SaveChangesAsync();
+        _db.AddRange(
+            new Product { Name = "target", Group = source.Id, Lines = [new() { Quantity = 3 }] },
+            new Product { Name = "unmatched", Group = source.Id + 100, Lines = [new() { Quantity = 7 }] },
+            new Product { Name = "no line", Group = source.Id });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var query = from product in _db.Products
+                    join line in _db.Lines on product.Id equals line.ProductId
+                    join other in _db.Products on product.Group equals other.Id
+                    select new { product, line, other };
+        var count = await query.ExecuteUpdateAsync(s => s.SetProperty(
+            x => x.product.Revision, x => x.other.Revision + x.line.Quantity));
+        Assert.That(count, Is.EqualTo(1));
+        var target = await _db.Products.SingleAsync(p => p.Name == "target");
+        Assert.That(target.Revision, Is.EqualTo(23));
+        Assert.That(await _db.Products.CountAsync(p => p.Revision == 0), Is.EqualTo(2));
+    }
+
+    [TestCase(false), TestCase(true)]
+    public async Task CollectionLoadReusesTrackedEntitiesAndPreservesLocalChanges(bool async)
+    {
+        _db.Add(new Product { Name = "loaded", Lines = [new() { Id = 1, Quantity = 10 }, new() { Id = 2, Quantity = 20 }] });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        var product = await _db.Products.SingleAsync();
+        var changed = await _db.Lines.SingleAsync(l => l.Id == 1);
+        changed.Quantity = 11;
+        var added = new OrderLine { Id = 3, ProductId = product.Id, Quantity = 30 };
+        _db.Add(added);
+#if NET11_0_OR_GREATER
+        // EF 11 reconciles an Added entity when the load finds its key in the store.
+        var existing = new OrderLine { Id = 2, ProductId = product.Id, Quantity = 20 };
+        _db.Add(existing);
+#endif
+        var collection = _db.Entry(product).Collection(p => p.Lines);
+        Assert.That(collection.IsLoaded, Is.False);
+        if (async) await collection.LoadAsync();
+        else collection.Load();
+
+        Assert.That(collection.IsLoaded, Is.True);
+        Assert.That(product.Lines.Select(l => l.Id), Is.EquivalentTo(new long[] { 1, 2, 3 }));
+        Assert.That(product.Lines.Single(l => l.Id == 1), Is.SameAs(changed));
+        Assert.That(changed.Quantity, Is.EqualTo(11));
+        Assert.That(_db.Entry(changed).State, Is.EqualTo(EntityState.Modified));
+        Assert.That(_db.Entry(added).State, Is.EqualTo(EntityState.Added));
+#if NET11_0_OR_GREATER
+        Assert.That(product.Lines.Single(l => l.Id == 2), Is.SameAs(existing));
+        Assert.That(_db.Entry(existing).State, Is.EqualTo(EntityState.Unchanged));
+#endif
+        Assert.That(await _db.SaveChangesAsync(), Is.EqualTo(2));
+        _db.ChangeTracker.Clear();
+        Assert.That(await _db.Lines.OrderBy(l => l.Id).Select(l => l.Quantity).ToListAsync(), Is.EqualTo(new[] { 11, 20, 30 }));
+    }
+
+    [Test]
     public async Task Collections()
     {
         Seed();

@@ -1,16 +1,25 @@
 # Validation and releases
 
-The [provider workflow](../.github/workflows/provider.yml) runs a separate Release build for EF Core 10 and 11. Pull requests and pushes use source revisions of the drivers pinned in that file. The job runs the functional suite and both modes of the upstream suites, publishes and runs the AOT smoke application, packs the providers, and tests an application with only NuGet references. Each matrix job uploads its two provider packages.
+The [provider workflow](../.github/workflows/provider.yml) runs a separate Release build for EF Core 10 and 11. Pull requests and pushes use source revisions of the drivers pinned in that file. The job runs the functional suite and all four combinations of transport and query mode for the upstream suites, publishes and runs the AOT smoke application, packs the providers, and tests an application with only NuGet references. Each matrix job uploads its two provider packages.
 
 ## Local validation
 
-Use the .NET 11 SDK and install the .NET 10 runtime. The Native AOT test also needs a native compiler and zlib development files on Linux. Run the following in a fresh checkout for each major, changing `EFCoreMajor` to `10` for the older version. The example uses released drivers. For unpublished drivers use adjacent checkouts, omit `UsePackages` and pack matching versions of the SQL engine, client and server into a separate local feed. Include that feed in the consumer restore.
+Use the .NET 11 SDK and install the .NET 10 runtime. Comparing the specification results uses Python 3.10 or later. The Native AOT test also needs a native compiler and zlib development files on Linux. Run the following in a fresh checkout for each major, changing `EFCoreMajor` to `10` for the older version. The example uses released drivers. For unpublished drivers use adjacent checkouts, omit `UsePackages` and pack matching versions of the SQL engine, client and server into a separate local feed. Include that feed in the consumer restore.
 
 ```sh
 export EFCoreMajor=11
 export UsePackages=true
-dotnet test -c Release
-ZONETREE_SPEC_SERVER=1 dotnet test tests/ZoneTree.Sql.EFCore.Specifications -c Release --no-build
+dotnet build -c Release
+dotnet test tests/ZoneTree.Sql.EFCore.Tests -c Release --no-build
+results=".tmp/codex/validation/specifications-$EFCoreMajor"
+for server in 0 1; do
+  for native in 1 0; do
+    ZONETREE_SPEC_SERVER=$server ZONETREE_SPEC_NATIVE=$native \
+      dotnet test tests/ZoneTree.Sql.EFCore.Specifications -c Release --no-build \
+      --results-directory "$results" --logger "trx;LogFileName=$server-$native.trx"
+  done
+done
+python3 .github/compare-specifications.py "$results"/*.trx
 dotnet publish tests/ZoneTree.Sql.EFCore.AotSmoke -c Release -r linux-x64 -o .tmp/codex/validation/native
 .tmp/codex/validation/native/ZoneTree.Sql.EFCore.AotSmoke
 dotnet pack src/ZoneTree.Sql.EFCore -c Release -o .tmp/codex/validation/packages

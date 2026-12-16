@@ -10,6 +10,9 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGenera
     public override IReadOnlyList<MigrationCommand> Generate(IReadOnlyList<MigrationOperation> operations,
         IModel? model = null, MigrationsSqlGenerationOptions options = MigrationsSqlGenerationOptions.Default)
     {
+        if (operations.Any(op => op is SequenceOperation or RestartSequenceOperation or RenameSequenceOperation or DropSequenceOperation))
+            throw new NotSupportedException("ZoneTree.Sql does not support sequences.");
+
         var rewritten = operations.ToList();
         // Keep cyclic foreign keys inline when both tables are new.
         foreach (var group in operations.OfType<AddForeignKeyOperation>().GroupBy(k => (k.Table, k.Schema)))

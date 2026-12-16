@@ -82,6 +82,24 @@ public sealed class DocumentContext(DbContextOptions<DocumentContext> options) :
 public partial class ProviderTests
 {
     [Test]
+    public void SequenceOperationsFailDuringSqlGeneration()
+    {
+        var builder = new MigrationBuilder(_db.Database.ProviderName);
+        builder.CreateSequence("Serial");
+        builder.AlterSequence("Serial", incrementBy: 2);
+        builder.RestartSequence("Serial", 5);
+        builder.RenameSequence("Serial", newName: "Other");
+        builder.DropSequence("Other");
+
+        var generator = _db.GetService<IMigrationsSqlGenerator>();
+        foreach (var operation in builder.Operations)
+        {
+            var error = Assert.Throws<NotSupportedException>(() => generator.Generate([operation]));
+            Assert.That(error!.Message, Is.EqualTo("ZoneTree.Sql does not support sequences."));
+        }
+    }
+
+    [Test]
     public async Task MigrateUpAndDown()
     {
         var builder = new DbContextOptionsBuilder<MigrationContext>();

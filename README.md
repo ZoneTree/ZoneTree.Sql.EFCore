@@ -101,13 +101,12 @@ Use the .NET 11 SDK and C# 15. The default build targets EF Core 11. Pass `-p:EF
 ```sh
 dotnet test -c Release
 dotnet test -c Release -p:EFCoreMajor=10
-ZONETREE_SPEC_SERVER=1 dotnet test tests/ZoneTree.Sql.EFCore.Specifications -c Release
-ZONETREE_SPEC_SERVER=1 dotnet test tests/ZoneTree.Sql.EFCore.Specifications -c Release -p:EFCoreMajor=10
+ZONETREE_SPEC_SERVER=1 ZONETREE_SPEC_NATIVE=0 dotnet test tests/ZoneTree.Sql.EFCore.Specifications -c Release
 dotnet pack src/ZoneTree.Sql.EFCore -c Release
 dotnet pack src/ZoneTree.Sql.EFCore.Server -c Release
 ```
 
-The provider tests start their own loopback server and exercise both execution paths. The selected Microsoft EF specification suites use embedded storage by default. Set `ZONETREE_SPEC_SERVER=1` for their loopback server run.
+The provider tests start their own loopback server and exercise both execution paths. The selected Microsoft EF specification suites default to embedded storage with native queries enabled. Set `ZONETREE_SPEC_SERVER=1` for TCP and `ZONETREE_SPEC_NATIVE=0` for the ADO.NET command path. CI compares the individual test results across all four combinations for each EF version.
 
 The [CI workflow](.github/workflows/provider.yml) tests the two EF majors, runs an isolated package consumer and publishes a Linux x64 Native AOT smoke application for both transports. The AOT and package consumers are separate from the regular solution build. See [release and validation instructions](docs/release.md).
 

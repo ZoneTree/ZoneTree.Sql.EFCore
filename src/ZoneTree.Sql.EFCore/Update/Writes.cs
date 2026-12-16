@@ -122,8 +122,10 @@ internal sealed class BatchFactory(ModificationCommandBatchFactoryDependencies d
         {
             if (column.UseCurrentValueParameter)
                 Add(column.ParameterName!, column.UseCurrentValue ? column.Value : null);
-            if (column.UseOriginalValueParameter)
-                Add(column.OriginalParameterName!, column.OriginalValue);
+            // EF emits IS NULL for a null original concurrency value. There
+            // is no placeholder to bind, even when the new value is written.
+            if (column.UseOriginalValueParameter && column.OriginalValue is { } original)
+                Add(column.OriginalParameterName!, original);
 
             void Add(string name, object? value)
             {

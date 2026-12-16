@@ -253,10 +253,11 @@ internal sealed class CollectionVisitorFactory(QueryableMethodTranslatingExpress
         protected override bool IsValidSelectExpressionForExecuteUpdate(SelectExpression select,
             TableExpressionBase target, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TableExpression? table)
         {
-            // UPDATE ... FROM cannot bind the target alias inside a later JOIN
-            // predicate. Let EF join a projected subquery by primary key.
+            // Inner joins can be lifted into WHERE. Preserve the subquery
+            // fallback when a later outer join could depend on the target.
             table = null;
-            return select.Tables.Count <= 2 && base.IsValidSelectExpressionForExecuteUpdate(select, target, out table);
+            return (select.Tables.Count <= 2 || select.Tables.Skip(1).All(t => t is InnerJoinExpression or CrossJoinExpression))
+                && base.IsValidSelectExpressionForExecuteUpdate(select, target, out table);
         }
 
         protected override ShapedQueryExpression TransformJsonQueryToTable(JsonQueryExpression json)

@@ -60,7 +60,7 @@ internal static class SqlParameters
     }
 
     internal static DbParameter Create(string name, object value)
-        => Environment.GetEnvironmentVariable("ZONETREE_SPEC_SERVER") == "1"
+        => StoreFactory.Server
             ? new ZoneTreeSqlClientParameter { ParameterName = name, Value = value }
             : new ZoneTreeSqlParameter { ParameterName = name, Value = value };
 }

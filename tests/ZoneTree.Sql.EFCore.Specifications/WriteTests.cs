@@ -19,10 +19,10 @@ public sealed class Transactions(Transactions.Store fixture) : TransactionTestBa
     protected override DbContext CreateContextWithConnectionString()
     {
         var builder = new DbContextOptionsBuilder();
-        if (Environment.GetEnvironmentVariable("ZONETREE_SPEC_SERVER") != "1")
-            builder.UseZoneTreeSql(new ZoneTreeSqlConnection(TestStore.ConnectionString), contextOwnsConnection: true);
+        if (!StoreFactory.Server)
+            builder.UseZoneTreeSql(new ZoneTreeSqlConnection(TestStore.ConnectionString), StoreFactory.Configure, contextOwnsConnection: true);
         else
-            builder.UseZoneTreeSqlServer(TestStore.ConnectionString);
+            builder.UseZoneTreeSqlServer(TestStore.ConnectionString, StoreFactory.Configure);
         return new DbContext(Fixture.AddOptions(builder).UseInternalServiceProvider(Fixture.ServiceProvider).Options);
     }
 
@@ -58,7 +58,7 @@ public sealed class OptimisticConcurrency(OptimisticConcurrency.Store fixture)
     public sealed class Store : F1RelationalFixture<byte[]>
     {
         protected override ITestStoreFactory TestStoreFactory => StoreFactory.Instance;
-        public override TestHelpers TestHelpers { get; } = new Helpers();
+        public override TestHelpers TestHelpers { get; } = new ZoneTreeTestHelpers();
 
         protected override void BuildModelExternal(ModelBuilder builder)
         {
@@ -71,15 +71,15 @@ public sealed class OptimisticConcurrency(OptimisticConcurrency.Store fixture)
                         property.IsConcurrencyToken = true;
         }
     }
+}
 
-    private sealed class Helpers : RelationalTestHelpers
-    {
-        public override IServiceCollection AddProviderServices(IServiceCollection services)
-            => services.AddEntityFrameworkZoneTreeSql();
+internal sealed class ZoneTreeTestHelpers : RelationalTestHelpers
+{
+    public override IServiceCollection AddProviderServices(IServiceCollection services)
+        => services.AddEntityFrameworkZoneTreeSql();
 
-        public override DbContextOptionsBuilder UseProviderOptions(DbContextOptionsBuilder builder)
-            => builder.UseZoneTreeSql("Data Source=:memory:");
-    }
+    public override DbContextOptionsBuilder UseProviderOptions(DbContextOptionsBuilder builder)
+        => builder.UseZoneTreeSql("Data Source=:memory:", StoreFactory.Configure);
 }
 
 public sealed class GeneratedFixup(GeneratedFixup.Store fixture)

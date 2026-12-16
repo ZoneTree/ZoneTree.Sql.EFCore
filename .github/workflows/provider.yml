@@ -50,11 +50,22 @@ jobs:
           dotnet-version: |
             10.0.x
             11.0.x
-      - name: Build and test both transports
+      - name: Build and run provider tests
         run: |
           dotnet build -c Release
-          dotnet test -c Release --no-build
-          ZONETREE_SPEC_SERVER=1 dotnet test tests/ZoneTree.Sql.EFCore.Specifications -c Release --no-build
+          dotnet test tests/ZoneTree.Sql.EFCore.Tests -c Release --no-build
+      - name: Compare embedded and TCP specifications with native queries on and off
+        run: |
+          results="$RUNNER_TEMP/specifications"
+          for server in 0 1; do
+            for native in 1 0; do
+              echo "Running EF $EFCoreMajor with server=$server and native=$native"
+              ZONETREE_SPEC_SERVER=$server ZONETREE_SPEC_NATIVE=$native \
+                dotnet test tests/ZoneTree.Sql.EFCore.Specifications -c Release --no-build \
+                --results-directory "$results" --logger "trx;LogFileName=$server-$native.trx"
+            done
+          done
+          python3 .github/compare-specifications.py "$results"/*.trx
       - name: Publish and run the Native AOT smoke test
         run: |
           dotnet publish tests/ZoneTree.Sql.EFCore.AotSmoke -c Release -r linux-x64 -p:EmitCompilerGeneratedFiles=true -o "$RUNNER_TEMP/native"
