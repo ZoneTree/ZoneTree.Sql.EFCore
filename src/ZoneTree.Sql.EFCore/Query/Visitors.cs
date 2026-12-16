@@ -64,6 +64,26 @@ internal sealed class ScalarVisitorFactory(RelationalSqlTranslatingExpressionVis
             }
 
             var result = base.VisitBinary(node);
+            // EF compares an owned JSON reference with a parameter using
+            // the owner's key. A missing reference still has an owner, so for
+            // a null parameter use the same JSON path test as an inline null.
+            if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual &&
+                result is SqlBinaryExpression comparison &&
+                (node.Left is QueryParameterExpression ? node.Right :
+                    node.Right is QueryParameterExpression ? node.Left : null) is
+                StructuralTypeShaperExpression { StructuralType: IEntityType, ValueBufferExpression: JsonQueryExpression } owned)
+            {
+                // All key components are null when EF extracts them from a
+                // null entity. A populated entity has a non-null primary key.
+                while (comparison is { OperatorType: ExpressionType.AndAlso or ExpressionType.OrElse,
+                           Left: SqlBinaryExpression part })
+                    comparison = part;
+                if ((comparison.Left as SqlParameterExpression ?? comparison.Right as SqlParameterExpression) is { } key &&
+                    base.VisitBinary(Expression.MakeBinary(node.NodeType, owned, Expression.Constant(null, owned.Type)))
+                        is SqlExpression whenNull)
+                    return sql.Case([new CaseWhenClause(sql.IsNull(key), whenNull)], (SqlExpression)result);
+            }
+
             if (result is not SqlBinaryExpression { OperatorType: ExpressionType.ExclusiveOr } xor) return result;
             if (xor.Type == typeof(bool))
             {
@@ -260,6 +280,62 @@ internal sealed class CollectionVisitorFactory(QueryableMethodTranslatingExpress
                 && base.IsValidSelectExpressionForExecuteUpdate(select, target, out table);
         }
 
+        protected override SqlExpression? GenerateJsonPartialUpdateSetter(
+            Expression target, SqlExpression value, ref SqlExpression? existingSetterValue)
+        {
+            var (column, path, fragment) = target switch
+            {
+                JsonScalarExpression { Json: ColumnExpression c } scalar
+                    => (c, scalar.Path, scalar.TypeMapping?.ElementTypeMapping != null),
+                JsonQueryExpression query => (query.JsonColumn, query.Path, true),
+                _ => throw new InvalidOperationException("Expected a mapped JSON member.")
+            };
+
+            var sql = RelationalDependencies.SqlExpressionFactory;
+            var text = RelationalDependencies.TypeMappingSource.GetMapping(typeof(string));
+            // json_set quotes text unless it comes from a JSON function.
+            // EF renders Boolean literals as 1/0, so restore their store type.
+            if (fragment)
+                value = sql.Function("json", [value], true, [true], typeof(string), text);
+            else if ((value.TypeMapping?.Converter?.ProviderClrType ?? value.Type) == typeof(bool))
+                value = sql.Convert(value, typeof(bool), RelationalDependencies.TypeMappingSource.GetMapping(typeof(bool)));
+
+            // One assignment and one parse of the document for all setters.
+            var args = existingSetterValue is SqlFunctionExpression { Name: "json_set", Arguments: { } previous }
+                ? new List<SqlExpression>(previous)
+                : [existingSetterValue ?? column];
+            args.Add(JsonPath(path));
+            args.Add(value);
+            var propagation = new bool[args.Count];
+            propagation[0] = true;
+            var result = sql.Function("json_set", args, true, propagation, typeof(string), column.TypeMapping);
+            if (existingSetterValue == null) return result;
+            existingSetterValue = result;
+            return null;
+
+            SqlExpression JsonPath(IReadOnlyList<PathSegment> segments)
+            {
+                var literal = "$";
+                SqlExpression? prefix = null;
+                foreach (var segment in segments)
+                {
+                    if (segment.PropertyName is { } name)
+                        literal += ZoneTreeQueryGenerator.JsonProperty(name);
+                    else if (segment.ArrayIndex is SqlConstantExpression { Value: int index })
+                        literal += FormattableString.Invariant($"[{index}]");
+                    else
+                    {
+                        var start = sql.Constant(literal + "[", text);
+                        prefix = sql.Add(prefix == null ? start : sql.Add(prefix, start, text),
+                            sql.Convert(segment.ArrayIndex!, typeof(string), text), text);
+                        literal = "]";
+                    }
+                }
+                var suffix = sql.Constant(literal, text);
+                return prefix == null ? suffix : sql.Add(prefix, suffix, text);
+            }
+        }
+
         protected override ShapedQueryExpression TransformJsonQueryToTable(JsonQueryExpression json)
         {
             // json_each exposes each element as one value. A derived table
@@ -361,6 +437,26 @@ internal sealed class CollectionVisitorFactory(QueryableMethodTranslatingExpress
                 TranslateExpression(index) is { } position)
             {
                 var sql = RelationalDependencies.SqlExpressionFactory;
+                // A direct index is also a writable JSON path in ExecuteUpdate.
+                // Keep projections and composed collections on the subquery path.
+                if (!returnDefault && table is TableValuedFunctionExpression { Name: "json_each", Arguments: [SqlExpression array] }
+                    && array is ColumnExpression or JsonScalarExpression
+                    && (position is not SqlConstantExpression { Value: int i } || i >= 0)
+                    && (source.ShaperExpression is UnaryExpression { NodeType: ExpressionType.Convert } cast
+                        ? cast.Operand : source.ShaperExpression) is ProjectionBindingExpression binding
+                    && select.GetProjection(binding) is SqlExpression projection
+                    && (projection is SqlUnaryExpression { OperatorType: ExpressionType.Convert } convert
+                        ? convert.Operand : projection) is ColumnExpression { Name: "value" } element
+                    && element.TableAlias == table.Alias)
+                {
+                    var path = new PathSegment(position);
+                    var scalar = array is JsonScalarExpression nested
+                        ? new JsonScalarExpression(nested.Json, [.. nested.Path, path], projection.Type, projection.TypeMapping, true)
+                        : new JsonScalarExpression(array, [path], projection.Type, projection.TypeMapping, true);
+#pragma warning disable EF1001
+                    return source.UpdateQueryExpression(new SelectExpression(scalar, _context.SqlAliasManager));
+#pragma warning restore EF1001
+                }
                 select.ApplyPredicate(sql.Equal(key, position));
                 select.ClearOrdering();
                 select.ApplyLimit(sql.Constant(1, RelationalDependencies.TypeMappingSource.GetMapping(typeof(int))));

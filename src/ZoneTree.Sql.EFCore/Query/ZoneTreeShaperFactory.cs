@@ -8,20 +8,23 @@ namespace ZoneTree.Sql.EFCore;
 
 internal sealed class ZoneTreeShaperFactory(
     ShapedQueryCompilingExpressionVisitorDependencies dependencies,
-    RelationalShapedQueryCompilingExpressionVisitorDependencies relational)
+    RelationalShapedQueryCompilingExpressionVisitorDependencies relational, ISqlExpressionFactory sql)
     : IShapedQueryCompilingExpressionVisitorFactory
 {
     public ShapedQueryCompilingExpressionVisitor Create(QueryCompilationContext context)
-        => new Visitor(dependencies, relational, context);
+        => new Visitor(dependencies, relational, context, sql);
 
     // Unknown shapes and split queries retain the original expression built by EF.
 #pragma warning disable EF1001, EF9100
     private sealed class Visitor(ShapedQueryCompilingExpressionVisitorDependencies dependencies,
-        RelationalShapedQueryCompilingExpressionVisitorDependencies relational, QueryCompilationContext context)
+        RelationalShapedQueryCompilingExpressionVisitorDependencies relational, QueryCompilationContext context, ISqlExpressionFactory sql)
         : RelationalShapedQueryCompilingExpressionVisitor(dependencies, relational, context)
     {
         protected override Expression VisitExtension(Expression node)
         {
+            if (node is ShapedQueryExpression { QueryExpression: SelectExpression { Tables.Count: > 1 } joined } shaped)
+                node = shaped.UpdateQueryExpression(ApplyJoins.Rewrite(joined, sql));
+
             // Reject APPLY before EF compiles a collection shaper. Otherwise
             // an IQueryable projection can fail with a delegate type mismatch.
             // With identity resolution, let EF validate JSON materialization

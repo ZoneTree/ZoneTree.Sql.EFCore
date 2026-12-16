@@ -1,4 +1,3 @@
-Microsoft.EntityFrameworkCore.Query.Associations.Navigations.NavigationsBulkUpdateRelationalTestBase`1
 Microsoft.EntityFrameworkCore.Query.Inheritance.FiltersInheritanceQueryTestBase`1
 Microsoft.EntityFrameworkCore.Query.Inheritance.TPCFiltersInheritanceQueryTestBase`1
 Microsoft.EntityFrameworkCore.Query.Inheritance.TPCGearsOfWarQueryRelationalTestBase`1

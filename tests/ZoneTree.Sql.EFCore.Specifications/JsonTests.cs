@@ -45,29 +45,6 @@ internal static class JsonModel
 public sealed class PrimitiveCollections(PrimitiveCollections.Store fixture)
     : PrimitiveCollectionsQueryRelationalTestBase<PrimitiveCollections.Store>(fixture)
 {
-    public override Task Column_collection_SelectMany()
-        => RequiresApply(base.Column_collection_SelectMany, "CROSS");
-
-    public override Task Column_collection_SelectMany_with_Select_to_anonymous_type()
-        => RequiresApply(base.Column_collection_SelectMany_with_Select_to_anonymous_type, "CROSS");
-
-    public override Task Column_collection_SelectMany_with_filter()
-        => RequiresApply(base.Column_collection_SelectMany_with_filter, "CROSS");
-
-#if NET11_0_OR_GREATER
-    public override Task Inline_collection_SelectMany_with_unreferenced_collection_value()
-        => RequiresApply(base.Inline_collection_SelectMany_with_unreferenced_collection_value, "CROSS");
-#endif
-
-    public override Task Project_collection_of_datetimes_filtered()
-        => RequiresApply(base.Project_collection_of_datetimes_filtered, "OUTER");
-
-    public override Task Project_collection_of_ints_ordered()
-        => RequiresApply(base.Project_collection_of_ints_ordered, "OUTER");
-
-    public override Task Project_collection_of_ints_with_ToList_and_FirstOrDefault()
-        => RequiresApply(base.Project_collection_of_ints_with_ToList_and_FirstOrDefault, "OUTER");
-
     public override async Task Project_collection_of_ints_with_distinct()
         => Assert.Equal(RelationalStrings.InsufficientInformationToIdentifyElementOfCollectionJoin,
             (await Assert.ThrowsAsync<InvalidOperationException>(base.Project_collection_of_ints_with_distinct)).Message);
@@ -81,14 +58,8 @@ public sealed class PrimitiveCollections(PrimitiveCollections.Store fixture)
     public override Task Project_collection_of_nullable_ints_with_paging3()
         => RequiresApply(base.Project_collection_of_nullable_ints_with_paging3, "OUTER");
 
-    public override Task Project_empty_collection_of_nullables_and_collection_only_containing_nulls()
-        => RequiresApply(base.Project_empty_collection_of_nullables_and_collection_only_containing_nulls, "OUTER");
-
     public override Task Project_inline_collection_with_Union()
         => RequiresApply(base.Project_inline_collection_with_Union, "OUTER");
-
-    public override Task Project_multiple_collections()
-        => RequiresApply(base.Project_multiple_collections, "OUTER");
 
 #if NET11_0_OR_GREATER
     protected override DbContextOptionsBuilder SetParameterizedCollectionMode(DbContextOptionsBuilder builder,
@@ -134,11 +105,6 @@ public sealed class ComplexJsonUpdates(ComplexJsonUpdates.Store fixture)
 
 public sealed partial class JsonQueries(JsonQueries.Store fixture) : JsonQueryRelationalTestBase<JsonQueries.Store>(fixture)
 {
-#if NET11_0_OR_GREATER
-    public override Task Entity_including_collection_with_json_and_separate_json_projection_AsNoTrackingWithIdentityResolution(bool async)
-        => RequiresApply(() => base.Entity_including_collection_with_json_and_separate_json_projection_AsNoTrackingWithIdentityResolution(async), "OUTER");
-#endif
-
     public override Task Json_branch_collection_distinct_and_other_collection(bool async)
         => RequiresApply(() => base.Json_branch_collection_distinct_and_other_collection(async), "OUTER");
 
@@ -154,9 +120,6 @@ public sealed partial class JsonQueries(JsonQueries.Store fixture) : JsonQueryRe
     public override Task Json_collection_filter_in_projection(bool async)
         => RequiresApply(() => base.Json_collection_filter_in_projection(async), "OUTER");
 
-    public override Task Json_collection_in_projection_with_anonymous_projection_of_scalars(bool async)
-        => RequiresApply(() => base.Json_collection_in_projection_with_anonymous_projection_of_scalars(async), "OUTER");
-
     public override Task Json_collection_in_projection_with_composition_where_and_anonymous_projection_of_primitive_arrays(bool async)
         => RequiresApply(() => base.Json_collection_in_projection_with_composition_where_and_anonymous_projection_of_primitive_arrays(async), "OUTER");
 
@@ -171,9 +134,6 @@ public sealed partial class JsonQueries(JsonQueries.Store fixture) : JsonQueryRe
 
     public override Task Json_collection_leaf_filter_in_projection(bool async)
         => RequiresApply(() => base.Json_collection_leaf_filter_in_projection(async), "OUTER");
-
-    public override Task Json_collection_of_primitives_SelectMany(bool async)
-        => RequiresApply(() => base.Json_collection_of_primitives_SelectMany(async), "CROSS");
 
     public override Task Json_collection_skip_take_in_projection(bool async)
         => RequiresApply(() => base.Json_collection_skip_take_in_projection(async), "OUTER");
@@ -198,11 +158,6 @@ public sealed partial class JsonQueries(JsonQueries.Store fixture) : JsonQueryRe
 
     public override Task Json_nested_collection_filter_in_projection(bool async)
         => RequiresApply(() => base.Json_nested_collection_filter_in_projection(async), "OUTER");
-
-#if NET11_0_OR_GREATER
-    public override Task SelectMany_over_primitive_collection_nested_in_complex_collection_inside_json_column()
-        => RequiresApply(base.SelectMany_over_primitive_collection_nested_in_complex_collection_inside_json_column, "CROSS");
-#endif
 
     public sealed class Store : JsonQueryRelationalFixture
     {

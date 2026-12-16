@@ -113,15 +113,7 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
             // The non-shared suites reuse a test store for unrelated models.
             // Retain the connection object already captured by the context factory.
             if (!Shared && _initialized)
-            {
-                await Connection.CloseAsync();
-                if (_server != null)
-                {
-                    await _server.DisposeAsync();
-                    _database!.Dispose();
-                    (Connection.ConnectionString, _server, _database) = StartServer();
-                }
-            }
+                await ResetDatabaseAsync();
             // FromSql tests explicitly close and reopen the connection.
             if (!_initialized && Name == nameof(EntitySql) && Connection is ZoneTreeSqlConnection)
             {
@@ -136,6 +128,33 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
             if (context is not Microsoft.EntityFrameworkCore.Migrations.MigrationsInfrastructureFixtureBase.MigrationsContext)
                 await context.Database.EnsureCreatedAsync();
             if (seed != null) await seed(context);
+        }
+
+        // EF's snapshot tests apply unrelated migrations in a shared fixture.
+        // Reset only the private in-memory database owned by this test store.
+#if NET10_0
+        public override Task CleanAsync(DbContext context)
+            => Name == nameof(MigrationModels) ? ReopenAsync() : base.CleanAsync(context);
+#else
+        public override Task CleanAsync(DbContext context, bool createTables = true)
+            => Name == nameof(MigrationModels) ? ReopenAsync() : base.CleanAsync(context, createTables);
+#endif
+
+        private async Task ReopenAsync()
+        {
+            await ResetDatabaseAsync();
+            await OpenConnectionAsync();
+        }
+
+        private async Task ResetDatabaseAsync()
+        {
+            await Connection.CloseAsync();
+            if (_server != null)
+            {
+                await _server.DisposeAsync();
+                _database!.Dispose();
+                (Connection.ConnectionString, _server, _database) = StartServer();
+            }
         }
 
         public override async ValueTask DisposeAsync()

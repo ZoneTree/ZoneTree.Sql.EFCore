@@ -112,4 +112,68 @@ public partial class ProviderTests
         var literal = new DropIndexOperation { Name = "archive.ByName" };
         Assert.That(generator.Generate([literal]).Single().CommandText, Does.Contain("\"archive.ByName\""));
     }
+
+    private sealed class RenameContext(DbContextOptions<RenameContext> options) : DbContext(options);
+
+    [DbContext(typeof(RenameContext))]
+    [Migration("20260601000000_Notes")]
+    private sealed class CreateNotes : Migration
+    {
+        protected override void Up(MigrationBuilder builder)
+            => builder.CreateTable("Notes", c => new
+            {
+                Id = c.Column<int>(nullable: false),
+                Body = c.Column<string>(nullable: true)
+            }, constraints: t => t.PrimaryKey("PK_Notes", r => r.Id));
+    }
+
+    [DbContext(typeof(RenameContext))]
+    [Migration("20260602000000_RenameNotes")]
+    private sealed class RenameNotes : Migration
+    {
+        protected override void Up(MigrationBuilder builder)
+        {
+            builder.DropPrimaryKey("PK_Notes", "Notes");
+            builder.RenameTable("Notes", newName: "Messages");
+            builder.AddPrimaryKey("PK_Messages", "Messages", "Id");
+            builder.AlterColumn<string>("Body", "Messages", type: "JSON", nullable: true, oldType: "TEXT");
+            builder.AddColumn<int>("Priority", "Messages", defaultValueSql: "1 + 2");
+        }
+
+        protected override void BuildTargetModel(ModelBuilder builder)
+            => builder.Entity("Message", e =>
+            {
+                e.ToTable("Messages");
+                e.Property<int>("Id").HasColumnType("INTEGER");
+                e.Property<string>("Body").HasColumnType("JSON");
+                e.Property<int>("Priority").HasColumnType("INTEGER").HasDefaultValueSql("1 + 2");
+                e.HasKey("Id");
+            });
+    }
+
+    [Test]
+    public async Task FailedJsonConversionRollsBackRenameAndKeyThenRetries()
+    {
+        await using var context = new RenameContext(MigrationOptions<RenameContext>());
+        var db = context.Database;
+        const string first = "20260601000000_Notes";
+        await db.MigrateAsync(first);
+        await db.ExecuteSqlRawAsync("INSERT INTO Notes VALUES (1, '[1, 2]'), (2, 'invalid')");
+        Assert.ThrowsAsync<ZoneTreeSqlException>(() => db.MigrateAsync());
+        Assert.That(await db.GetAppliedMigrationsAsync(), Is.EqualTo(new[] { first }));
+        Assert.That(await db.SqlQueryRaw<string>("SELECT Body AS Value FROM Notes ORDER BY Id").ToArrayAsync(),
+            Is.EqualTo(new[] { "[1, 2]", "invalid" }));
+        Assert.That(await db.SqlQueryRaw<int>(
+            "SELECT COUNT(*) AS Value FROM sqlite_master WHERE name IN ('Messages', '__ef_rebuild_Messages')").SingleAsync(),
+            Is.Zero);
+
+        await db.ExecuteSqlRawAsync("UPDATE Notes SET Body = '[3]' WHERE Id = 2");
+        await db.MigrateAsync();
+        Assert.That(await db.SqlQueryRaw<string>("SELECT Body AS Value FROM Messages ORDER BY Id").ToArrayAsync(),
+            Is.EqualTo(new[] { "[1, 2]", "[3]" }));
+        Assert.That(await db.SqlQueryRaw<int>("SELECT Priority AS Value FROM Messages").ToArrayAsync(),
+            Is.EqualTo(new[] { 3, 3 }));
+        Assert.That(db.SqlQueryRaw<string>("SELECT sql AS Value FROM sqlite_master WHERE name = 'Messages'").Single(),
+            Does.Contain("PK_Messages"));
+    }
 }

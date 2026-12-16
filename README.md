@@ -82,6 +82,17 @@ The provider packages include a C# generator that optimizes captured parameters 
 
 `DateTimeOffset` comparisons and ordering use the UTC instant and preserve the original offset for retrieval. The translator supports BLOB length and equality via `SequenceEqual`, midpoint-to-even rounding, tick-level temporal operations, primitive collection predicates, and filtering owned JSON arrays.
 
+For a complex property mapped with `ToJson()`, `ExecuteUpdate` can change several members in one database call. For example, if `Data` is a complex property, these setters share one `json_set` call and preserve the other members.
+
+```csharp
+await db.Records.Where(r => r.Id == id)
+    .ExecuteUpdateAsync(setters => setters
+        .SetProperty(r => r.Data.Count, r => r.Data.Count + 1)
+        .SetProperty(r => r.Data.Active, true));
+```
+
+EF rejects bulk updates inside an owned entity mapped to JSON. Use a tracked update with `SaveChanges` for that mapping.
+
 For JSON stored in string properties, paths are ordinary query values. For example, a query against a model with a `Payload` JSON column can use the following functions.
 
 ```csharp

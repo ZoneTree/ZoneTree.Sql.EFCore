@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsTestProject>true</IsTestProject>
+    <PreserveCompilationContext>true</PreserveCompilationContext>
     <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
     <OutputType Condition="'$(EFCoreMajor)' == '11'">Exe</OutputType>
   </PropertyGroup>

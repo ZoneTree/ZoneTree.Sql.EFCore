@@ -128,7 +128,8 @@ public sealed class SharedNavigations(SharedNavigationStore<SharedNavigations> f
         => RequiresApply(() => base.Nested_SelectMany_correlated_with_join_table_correctly_translated_to_apply(async), "CROSS");
 
     public override Task Join_with_result_selector_returning_queryable_throws_validation_error(bool async)
-        => RequiresApply(() => base.Join_with_result_selector_returning_queryable_throws_validation_error(async), "OUTER");
+        => AssertInvalidMaterializationType(
+            () => base.Join_with_result_selector_returning_queryable_throws_validation_error(async), "IQueryable<Level3>");
 }
 
 public sealed class SharedCollections(SharedNavigationStore<SharedCollections> fixture)

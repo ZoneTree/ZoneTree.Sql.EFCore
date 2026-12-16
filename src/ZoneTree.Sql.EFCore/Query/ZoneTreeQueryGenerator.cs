@@ -182,10 +182,7 @@ internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies depen
         {
             if (segment.PropertyName is { } name)
             {
-                if (name.Length == 0 || name.IndexOfAny(['.', '[', ']', '"']) >= 0)
-                    Sql.Append(".\"").Append(System.Text.Json.JsonEncodedText.Encode(name).ToString()).Append("\"");
-                else
-                    Sql.Append(".").Append(name.Replace("'", "''"));
+                Sql.Append(JsonProperty(name).Replace("'", "''"));
             }
             else
             {
@@ -198,6 +195,11 @@ internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies depen
         if (cast) Sql.Append(" AS ").Append(storeType!).Append(")");
         return expression;
     }
+
+    internal static string JsonProperty(string name)
+        => name.Length == 0 || name.IndexOfAny(['.', '[', ']', '"']) >= 0
+            ? ".\"" + System.Text.Json.JsonEncodedText.Encode(name) + "\""
+            : "." + name;
 
     internal static NotSupportedException UnsupportedApply(TableExpressionBase table)
         => new(table is CrossApplyExpression ? "ZoneTree.Sql does not support CROSS APPLY."

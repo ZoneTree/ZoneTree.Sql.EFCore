@@ -46,6 +46,7 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGenera
             rewritten[index] = copy;
             foreach (var key in group) rewritten.Remove(key);
         }
+        MoveKeyChangesAfterRename(rewritten);
         var commands = GenerateWithRebuilds(rewritten, model, options);
         // Preserve EF's validation errors for malformed seed operations.
         // A migration snapshot can supply an implicit schema for seed data.
@@ -113,6 +114,7 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator(MigrationsSqlGenera
         IModel? model, MigrationCommandListBuilder builder)
     {
         builder.Append(Quote(name)).Append(" ").Append(op.ColumnType ?? GetColumnType(schema, table, name, op, model))
+            .Append(op.Collation == null ? "" : " COLLATE " + Quote(op.Collation))
             .Append(" GENERATED ALWAYS AS (").Append(op.ComputedColumnSql!).Append(")")
             .Append(op.IsStored == false ? " VIRTUAL" : " STORED");
     }

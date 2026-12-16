@@ -1,14 +1,53 @@
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using ZoneTree.Sql.Parsing;
 
 namespace ZoneTree.Sql.EFCore;
 
 internal sealed partial class ZoneTreeMigrationsSqlGenerator
 {
-    private static bool RequiresRebuild(MigrationOperation op) => op is
+    // EF renames the conventional key together with the table. Perform
+    // the native rename first so the rebuild reads the right live catalog
+    // and uses the new name in the target model. Never cross other operations.
+    private static void MoveKeyChangesAfterRename(List<MigrationOperation> operations)
+    {
+        for (var i = 1; i + 1 < operations.Count; i++)
+        {
+            if (operations[i] is not RenameTableOperation { NewName: { } name } rename ||
+                operations[i - 1] is not DropPrimaryKeyOperation drop || drop.Table != rename.Name ||
+                operations[i + 1] is not AddPrimaryKeyOperation add || add.Table != name)
+                continue;
+
+            operations[i - 1] = rename;
+            if (i + 2 < operations.Count && operations[i + 2] is DropTableOperation next && next.Name == name)
+            {
+                // A composite migration immediately discards the renamed table.
+                operations.RemoveRange(i, 2);
+                continue;
+            }
+
+            var moved = new DropPrimaryKeyOperation { Table = name, Name = drop.Name, IsDestructiveChange = drop.IsDestructiveChange };
+            moved.AddAnnotations(drop.GetAnnotations());
+            operations[i] = moved;
+        }
+    }
+
+    private static bool RequiresRebuild(MigrationOperation op) => op switch
+    {
+        AddColumnOperation { DefaultValueSql: { } expression } => !IsConstantDefault(expression),
         AlterColumnOperation or AddPrimaryKeyOperation or DropPrimaryKeyOperation or
         AddUniqueConstraintOperation or DropUniqueConstraintOperation or
         AddForeignKeyOperation or DropForeignKeyOperation or
-        AddCheckConstraintOperation or DropCheckConstraintOperation;
+        AddCheckConstraintOperation or DropCheckConstraintOperation => true,
+        _ => false
+    };
+
+    // ALTER TABLE ADD can store a literal, including a signed literal.
+    // Expressions need to be evaluated for each existing row during a copy.
+    private static bool IsConstantDefault(string sql)
+        => SqlParser.ParseOne($"CREATE TABLE t (c INTEGER DEFAULT ({sql}))") is CreateTableStatement
+        {
+            Columns: [{ Constraints: [{ Expression: LiteralExpr or UnaryExpr { Operand: LiteralExpr } }] }]
+        };
 
     private static string? TableOf(MigrationOperation op) => op switch
     {
@@ -74,9 +113,10 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
         return results;
     }
 
-    private static bool IsSchemaChange(MigrationOperation op) => RequiresRebuild(op) ||
-        op is AddColumnOperation or DropColumnOperation or RenameColumnOperation or CreateIndexOperation
-            or RenameIndexOperation or DropIndexOperation or RenameTableOperation or CreateTableOperation or DropTableOperation;
+    private static bool IsSchemaChange(MigrationOperation op) => op is
+        AddColumnOperation or DropColumnOperation or RenameColumnOperation or CreateIndexOperation
+            or RenameIndexOperation or DropIndexOperation or RenameTableOperation or CreateTableOperation or DropTableOperation
+        || RequiresRebuild(op);
 
     private List<MigrationOperation> Rebuild(ITable table, List<MigrationOperation> changes)
     {
@@ -131,8 +171,15 @@ internal sealed partial class ZoneTreeMigrationsSqlGenerator
             if (literal == null && fallback?.DefaultValue is { } defaultValue)
                 literal = Dependencies.TypeMappingSource.GetMappingForValue(defaultValue).GenerateSqlLiteral(defaultValue);
             if (added && literal == null) continue;
-            destinations.Add(Quote(column.Name));
-            values.Add(added ? literal! : literal == null ? Quote(column.Name) : $"COALESCE({Quote(column.Name)}, {literal})");
+            var source = Quote(column.Name);
+            destinations.Add(source);
+            // JSON shares TEXT storage. Validate conversions during the copy
+            // and keep the original spelling, whitespace and numeric precision.
+            if (!added && column.StoreType.Equals("JSON", StringComparison.OrdinalIgnoreCase) &&
+                changes.OfType<AlterColumnOperation>().Any(c => c.Name == column.Name &&
+                    !string.Equals(c.OldColumn.ColumnType, "JSON", StringComparison.OrdinalIgnoreCase)))
+                source = $"CASE WHEN json_valid({source}) = 0 THEN json({source}) ELSE {source} END";
+            values.Add(added ? literal! : literal == null ? source : $"COALESCE({source}, {literal})");
         }
         if (values.Count == 0)
             throw new NotSupportedException($"No columns available to copy while rebuilding '{name}'.");

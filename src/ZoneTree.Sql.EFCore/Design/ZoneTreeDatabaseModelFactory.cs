@@ -80,6 +80,7 @@ internal sealed class ZoneTreeDatabaseModelFactory(DbProviderFactory factory) : 
                 else
                 {
                     ReadColumns(connection, table);
+                    ReadIndexes(connection, table, indexes);
                     if (definitions.TryGetValue(table.Name, out var sql))
                         foreignKeys[table.Name] = ReadDefinition(table, sql);
                 }
@@ -87,7 +88,6 @@ internal sealed class ZoneTreeDatabaseModelFactory(DbProviderFactory factory) : 
             foreach (var table in model.Tables)
             {
                 if (table is DatabaseView) continue;
-                ReadIndexes(connection, table, indexes);
                 ReadRelationships(connection, table, tables, foreignKeys.GetValueOrDefault(table.Name) ?? []);
             }
             return model;
@@ -152,11 +152,27 @@ internal sealed class ZoneTreeDatabaseModelFactory(DbProviderFactory factory) : 
             table.PrimaryKey.Name = definition.Constraints.FirstOrDefault(c => c.Kind == TableConstraintKind.PrimaryKey)?.Name
                 ?? definition.Columns.SelectMany(c => c.Constraints).FirstOrDefault(c => c.Kind == ColumnConstraintKind.PrimaryKey)?.Name;
 
+        // index_list exposes generated index names for UNIQUE constraints.
+        // Match the declared names by their ordered columns, independent of
+        // the catalog's index enumeration order.
+        foreach (var unique in definition.Constraints)
+            if (unique is { Kind: TableConstraintKind.Unique, Name: { } name })
+                NameUnique(name, unique.Columns.Select(c => (c.Expression as ColumnExpr)?.Column));
+
+        void NameUnique(string name, IEnumerable<string?> columns)
+        {
+            var match = table.UniqueConstraints.FirstOrDefault(c => c.Name == null &&
+                c.Columns.Select(column => column.Name).SequenceEqual(columns, StringComparer.OrdinalIgnoreCase));
+            if (match != null) match.Name = name;
+        }
+
         foreach (var item in definition.Columns)
         {
             var column = Column(table, item.Name);
             foreach (var constraint in item.Constraints)
             {
+                if (constraint is { Kind: ColumnConstraintKind.Unique, Name: { } name })
+                    NameUnique(name, [item.Name]);
                 if (constraint.Kind == ColumnConstraintKind.Collate) column.Collation = constraint.Collation;
                 if (constraint.Kind != ColumnConstraintKind.Generated) continue;
                 var expression = constraint.Expression;

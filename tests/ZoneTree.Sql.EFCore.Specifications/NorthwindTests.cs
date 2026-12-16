@@ -83,9 +83,6 @@ public sealed class NorthwindGroups(NorthwindStore<NorthwindGroups> store)
     public override Task Complex_query_with_groupBy_in_subquery2(bool async)
         => RequiresApply(() => base.Complex_query_with_groupBy_in_subquery2(async), "OUTER");
 
-    public override Task Complex_query_with_groupBy_in_subquery3(bool async)
-        => RequiresApply(() => base.Complex_query_with_groupBy_in_subquery3(async), "OUTER");
-
     public override Task Complex_query_with_groupBy_in_subquery4(bool async)
         => RequiresApply(() => base.Complex_query_with_groupBy_in_subquery4(async), "OUTER");
 
@@ -97,15 +94,6 @@ public sealed class NorthwindGroups(NorthwindStore<NorthwindGroups> store)
 
     public override Task Select_nested_collection_with_groupby(bool async)
         => RequiresApply(() => base.Select_nested_collection_with_groupby(async), "OUTER");
-
-    public override Task Select_uncorrelated_collection_with_groupby_multiple_collections_work(bool async)
-        => RequiresApply(() => base.Select_uncorrelated_collection_with_groupby_multiple_collections_work(async), "OUTER");
-
-    public override Task Select_uncorrelated_collection_with_groupby_when_outer_is_distinct(bool async)
-        => RequiresApply(() => base.Select_uncorrelated_collection_with_groupby_when_outer_is_distinct(async), "OUTER");
-
-    public override Task Select_uncorrelated_collection_with_groupby_works(bool async)
-        => RequiresApply(() => base.Select_uncorrelated_collection_with_groupby_works(async), "OUTER");
 }
 
 public sealed class NorthwindAggregates(NorthwindStore<NorthwindAggregates> store)
@@ -198,12 +186,6 @@ public sealed class NorthwindProjections(NorthwindStore<NorthwindProjections> st
     public override Task Reverse_in_SelectMany_with_Take(bool async)
         => RequiresApply(() => base.Reverse_in_SelectMany_with_Take(async), "CROSS");
 
-    public override Task Reverse_in_projection_subquery(bool async)
-        => RequiresApply(() => base.Reverse_in_projection_subquery(async), "OUTER");
-
-    public override Task Reverse_in_projection_subquery_single_result(bool async)
-        => RequiresApply(() => base.Reverse_in_projection_subquery_single_result(async), "OUTER");
-
     public override Task SelectMany_correlated_with_outer_1(bool async)
         => RequiresApply(() => base.SelectMany_correlated_with_outer_1(async), "CROSS");
 
@@ -224,11 +206,6 @@ public sealed class NorthwindProjections(NorthwindStore<NorthwindProjections> st
 
     public override Task SelectMany_correlated_with_outer_7(bool async)
         => RequiresApply(() => base.SelectMany_correlated_with_outer_7(async), "OUTER");
-
-#if NET11_0_OR_GREATER
-    public override Task SelectMany_over_inline_array_projecting_range_variable_and_outer(bool async)
-        => RequiresApply(() => base.SelectMany_over_inline_array_projecting_range_variable_and_outer(async), "CROSS");
-#endif
 
     public override Task SelectMany_whose_selector_references_outer_source(bool async)
         => RequiresApply(() => base.SelectMany_whose_selector_references_outer_source(async), "CROSS");

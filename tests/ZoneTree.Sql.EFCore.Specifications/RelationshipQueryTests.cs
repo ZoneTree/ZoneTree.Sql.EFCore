@@ -195,14 +195,6 @@ public sealed class NorthwindSplitNoTracking(NorthwindStore<NorthwindSplitNoTrac
 
 public sealed class ComplexTypes(ComplexTypes.Store store) : ComplexTypeQueryRelationalTestBase<ComplexTypes.Store>(store)
 {
-#if NET11_0_OR_GREATER
-    public override Task Same_complex_type_projected_twice_with_pushdown_as_part_of_another_projection(bool async)
-        => RequiresApply(() => base.Same_complex_type_projected_twice_with_pushdown_as_part_of_another_projection(async), "OUTER");
-#endif
-
-    public override Task Same_entity_with_complex_type_projected_twice_with_pushdown_as_part_of_another_projection(bool async)
-        => RequiresApply(() => base.Same_entity_with_complex_type_projected_twice_with_pushdown_as_part_of_another_projection(async), "OUTER");
-
     public sealed class Store : ComplexTypeQueryRelationalFixtureBase
     {
         protected override ITestStoreFactory TestStoreFactory => StoreFactory.Instance;
