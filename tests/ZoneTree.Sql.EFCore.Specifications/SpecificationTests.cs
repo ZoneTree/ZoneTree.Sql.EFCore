@@ -32,6 +32,7 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
     private sealed class Store : RelationalTestStore
     {
         private bool _initialized;
+        private ZoneTreeSqlConnection? _anchor;
         private ZoneTreeSqlServer? _server;
         private ZoneTreeSqlDatabase? _database;
 
@@ -49,7 +50,7 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
         {
             if (Environment.GetEnvironmentVariable("ZONETREE_SPEC_SERVER") != "1")
             {
-                var local = name == nameof(Transactions)
+                var local = name is nameof(Transactions) or nameof(EntitySql)
                     ? $"Data Source={Guid.NewGuid():N};Mode=Memory;Cache=Shared"
                     : "Data Source=:memory:";
                 return (new ZoneTreeSqlConnection(local), null, null);
@@ -93,6 +94,12 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
                     (Connection.ConnectionString, _server, _database) = StartServer();
                 }
             }
+            // FromSql tests explicitly close and reopen the connection.
+            if (!_initialized && Name == nameof(EntitySql) && Connection is ZoneTreeSqlConnection)
+            {
+                _anchor = new ZoneTreeSqlConnection(ConnectionString);
+                await _anchor.OpenAsync();
+            }
             _initialized = true;
             await OpenConnectionAsync();
             await using var context = createContext();
@@ -104,6 +111,7 @@ internal sealed class StoreFactory : RelationalTestStoreFactory
         public override async ValueTask DisposeAsync()
         {
             await base.DisposeAsync();
+            if (_anchor != null) await _anchor.DisposeAsync();
             if (_server != null) await _server.DisposeAsync();
             _database?.Dispose();
         }

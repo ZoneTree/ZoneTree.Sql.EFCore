@@ -16,7 +16,7 @@ public sealed class ZoneTreeNorthwindContext(DbContextOptions options) : Northwi
 
 // Each suite owns a separate in-memory database. A shared store name would
 // cause EF's test store index to skip seeding the second connection.
-public sealed class NorthwindStore<TSuite> : NorthwindQueryRelationalFixture<NoopModelCustomizer>
+public class NorthwindStore<TSuite> : NorthwindQueryRelationalFixture<NoopModelCustomizer>
 {
     protected override ITestStoreFactory TestStoreFactory => StoreFactory.Instance;
     protected override Type ContextType => typeof(ZoneTreeNorthwindContext);

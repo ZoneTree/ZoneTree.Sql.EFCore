@@ -13,6 +13,26 @@ internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies depen
 {
     private readonly HashSet<string> _parameters = [];
 
+    protected override Expression VisitSqlFunction(SqlFunctionExpression function)
+    {
+        if (function is not { IsBuiltIn: true, Name: "<<" or ">>" or "REGEXP", Arguments: [var left, var right] })
+            return base.VisitSqlFunction(function);
+
+        // CLR masks shift counts. ZoneTree operates on 64-bit integers, so
+        // narrow a shifted int back to its signed 32-bit value.
+        var narrow = function.Name == "<<" && function.Type == typeof(int);
+        if (narrow) Sql.Append("(((");
+        Sql.Append("((");
+        Visit(left);
+        Sql.Append(") ").Append(function.Name).Append(" ((");
+        Visit(right);
+        Sql.Append(")");
+        if (function.Name != "REGEXP") Sql.Append(function.Type == typeof(int) ? " & 31" : " & 63");
+        Sql.Append("))");
+        if (narrow) Sql.Append(" + 2147483648) & 4294967295) - 2147483648)");
+        return function;
+    }
+
     protected override Expression VisitSqlParameter(SqlParameterExpression parameter)
         => Parameter(parameter, false);
 

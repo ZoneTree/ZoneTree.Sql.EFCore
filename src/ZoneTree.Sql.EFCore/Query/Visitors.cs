@@ -15,20 +15,52 @@ internal sealed class ScalarVisitorFactory(RelationalSqlTranslatingExpressionVis
         QueryCompilationContext context, QueryableMethodTranslatingExpressionVisitor visitor)
         : RelationalSqlTranslatingExpressionVisitor(dependencies, context, visitor)
     {
+        public override SqlExpression GenerateGreatest(IReadOnlyList<SqlExpression> values, Type type)
+            => Extremum("max", values, type);
+
+        public override SqlExpression GenerateLeast(IReadOnlyList<SqlExpression> values, Type type)
+            => Extremum("min", values, type);
+
+        private SqlExpression Extremum(string name, IReadOnlyList<SqlExpression> values, Type type)
+            => Dependencies.SqlExpressionFactory.Function(name, values, true, Enumerable.Repeat(true, values.Count),
+                type, values.FirstOrDefault(e => e.TypeMapping != null)?.TypeMapping);
+
+        protected override Expression VisitNew(NewExpression node)
+        {
+            if (node.Type == typeof(DateTimeOffset) && node.Arguments is [var date, var duration]
+                && Visit(duration) is SqlConstantExpression { Value: TimeSpan offset }
+                && date.Type == typeof(DateTime) && Visit(date) is SqlExpression clock
+                && Translator.AtOffset(Dependencies.SqlExpressionFactory, clock, offset) is { } result)
+                return result;
+            return base.VisitNew(node);
+        }
+
         protected override Expression VisitBinary(BinaryExpression node)
         {
             var sql = Dependencies.SqlExpressionFactory;
+            if (node.NodeType == ExpressionType.ArrayIndex && node.Left.Type == typeof(byte[]) &&
+                Visit(node.Left) is SqlExpression { TypeMapping: ByteArrayTypeMapping { Converter: null } } blob &&
+                Visit(node.Right) is SqlExpression index)
+                return ByteAt(blob, index);
+
+            if (node.NodeType is ExpressionType.LeftShift or ExpressionType.RightShift &&
+                Visit(node.Left) is SqlExpression operand && Visit(node.Right) is SqlExpression count &&
+                (operand.Type == typeof(int) || operand.Type == typeof(long)))
+                return sql.Function(node.NodeType == ExpressionType.LeftShift ? "<<" : ">>",
+                    [operand, count], true, [true, true], operand.Type, operand.TypeMapping);
             if (node.NodeType == ExpressionType.Subtract &&
                 (Nullable.GetUnderlyingType(node.Type) ?? node.Type) == typeof(TimeSpan) &&
-                (Nullable.GetUnderlyingType(node.Left.Type) ?? node.Left.Type) == typeof(DateTime) &&
+                (Nullable.GetUnderlyingType(node.Left.Type) ?? node.Left.Type) is var temporal &&
+                (temporal == typeof(DateTime) || temporal == typeof(TimeOnly)) &&
                 Visit(node.Left) is SqlExpression left && Visit(node.Right) is SqlExpression right)
             {
-                // Both timestamps and durations use 100 ns ticks. Keep the
-                // result's TimeSpan mapping separate from the operands.
-                // Inline DateTime literals are quoted text, unlike parameters.
-                SqlExpression Ticks(SqlExpression value) => value is SqlConstantExpression { Value: DateTime date }
-                    ? sql.Constant(date.Ticks) : sql.Convert(value, typeof(long));
-                return sql.Convert(sql.Subtract(Ticks(left), Ticks(right)), typeof(TimeSpan));
+                SqlExpression difference = sql.Subtract(Translator.TemporalTicks(sql, left), Translator.TemporalTicks(sql, right));
+                if (temporal == typeof(TimeOnly))
+                {
+                    var day = sql.Constant(TimeSpan.TicksPerDay);
+                    difference = sql.Modulo(sql.Add(difference, day), day);
+                }
+                return sql.Convert(difference, typeof(TimeSpan));
             }
 
             var result = base.VisitBinary(node);
@@ -71,8 +103,65 @@ internal sealed class ScalarVisitorFactory(RelationalSqlTranslatingExpressionVis
                     jsonValueReaderWriter: JsonByteArrayReaderWriter.Instance);
         }
 
+        private static readonly byte[] ByteValues = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+
+        private SqlExpression ByteAt(SqlExpression blob, SqlExpression index)
+        {
+            // Search in a BLOB containing every possible byte in order.
+            // Text conversions lose zero bytes and invalid UTF-8 sequences.
+            var sql = Dependencies.SqlExpressionFactory;
+            var one = sql.Constant(1);
+            var position = sql.Add(index, one);
+            var value = sql.Function("substr", [blob, position, one], true, [true, true, false], typeof(byte[]), blob.TypeMapping);
+            var offset = sql.Function("instr", [sql.Constant(ByteValues, blob.TypeMapping), value],
+                true, [false, true], typeof(int));
+            var length = sql.Function("length", [blob], true, [true], typeof(int));
+            var valid = sql.AndAlso(sql.GreaterThanOrEqual(index, sql.Constant(0)), sql.LessThan(index, length));
+            return sql.Case([new CaseWhenClause(valid, sql.Convert(sql.Subtract(offset, one), typeof(byte)))], null);
+        }
+
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
+            var sql = Dependencies.SqlExpressionFactory;
+            if (node.Method.DeclaringType == typeof(string) && node.Method.Name == nameof(string.Join)
+                && node.Arguments is [var delimiter, NewArrayExpression { Expressions: var items } array]
+                && array.Type == typeof(string[]) && delimiter.Type == typeof(string)
+                && Visit(delimiter) is SqlExpression separator)
+            {
+                if (items.Count == 0) return sql.Constant("");
+                var args = new List<SqlExpression> { sql.Coalesce(separator, sql.Constant("")) };
+                foreach (var item in items)
+                {
+                    if (Visit(item) is not SqlExpression part) return QueryCompilationContext.NotTranslatedExpression;
+                    args.Add(sql.Coalesce(part, sql.Constant("")));
+                }
+                return sql.Function("concat_ws", args, false, Enumerable.Repeat(false, args.Count), typeof(string));
+            }
+            if (node.Method.DeclaringType == typeof(Enumerable) && node.Arguments is [var source, ..]
+                && source.Type == typeof(byte[]) && node.Method.Name is "Any" or "First" or "Contains" or "ElementAt"
+                && Visit(source) is SqlExpression { TypeMapping: ByteArrayTypeMapping { Converter: null } } blob)
+            {
+                if (node.Arguments.Count == 1)
+                {
+                    if (node.Method.Name == nameof(Enumerable.First)) return ByteAt(blob, sql.Constant(0));
+                    if (node.Method.Name == nameof(Enumerable.Any))
+                        return sql.GreaterThan(sql.Function("length", [blob], true, [true], typeof(int)), sql.Constant(0));
+                }
+                if (node.Arguments.Count == 2 && Visit(node.Arguments[1]) is SqlExpression item)
+                {
+                    if (node.Method.Name == nameof(Enumerable.ElementAt) && item.Type == typeof(int))
+                        return ByteAt(blob, item);
+                    if (node.Method.Name == nameof(Enumerable.Contains) && item.Type == typeof(byte))
+                    {
+                        SqlExpression needle = item is SqlConstantExpression { Value: byte b }
+                            ? sql.Constant(new byte[] { b }, blob.TypeMapping)
+                            : sql.Function("unhex", [sql.Function("printf", [sql.Constant("%02X"), item],
+                                true, [false, true], typeof(string))], true, [true], typeof(byte[]), blob.TypeMapping);
+                        return sql.GreaterThan(sql.Function("instr", [blob, needle], true, [true, true], typeof(int)), sql.Constant(0));
+                    }
+                }
+            }
+
             // EF turns a literal byte array in Enumerable calls into an inline
             // query root. Restore a single BLOB literal for binary equality.
             if (node.Method.DeclaringType == typeof(Enumerable) && node.Method.Name == nameof(Enumerable.SequenceEqual)
@@ -82,7 +171,6 @@ internal sealed class ScalarVisitorFactory(RelationalSqlTranslatingExpressionVis
                 && Visit(left) is SqlExpression column && column.TypeMapping?.ElementTypeMapping == null)
             {
                 var bytes = root.Values.Select(v => (byte)((ConstantExpression)v).Value!).ToArray();
-                var sql = Dependencies.SqlExpressionFactory;
                 return sql.Equal(column, sql.Constant(bytes, column.TypeMapping));
             }
             return base.VisitMethodCall(node);

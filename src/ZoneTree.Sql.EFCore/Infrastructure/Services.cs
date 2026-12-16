@@ -12,6 +12,7 @@ public static class ZoneTreeSqlServiceCollectionExtensions
             .TryAdd<IDatabaseProvider, DatabaseProvider<ZoneTreeSqlOptionsExtension>>()
             .TryAdd<IProviderConventionSetBuilder, Conventions>()
             .TryAdd<IModelValidator, ZoneTreeModelValidator>()
+            .TryAdd<IExceptionDetector, ZoneTreeExceptionDetector>()
             .TryAdd<IConcurrencyDetector, ZoneTreeConcurrencyDetector>()
             .TryAdd<IRelationalConnection, ZoneTreeConnection>()
             .TryAdd<IRelationalCommandBuilderFactory, CommandBuilderFactory>()

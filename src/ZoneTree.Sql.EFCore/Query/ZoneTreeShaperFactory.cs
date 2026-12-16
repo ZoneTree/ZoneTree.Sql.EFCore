@@ -34,8 +34,10 @@ internal sealed class ZoneTreeShaperFactory(
 
             var original = base.VisitExtension(node);
             if (node is not ShapedQueryExpression { QueryExpression: SelectExpression select } query
-                || QueryCompilationContext.IsBuffering || select.Tables.Any(t => t is FromSqlExpression))
+                || QueryCompilationContext.IsBuffering)
                 return original;
+            if (select.Tables.Any(t => t is FromSqlExpression))
+                return new RawSqlReads(Dependencies.CoreSingletonOptions.AreDetailedErrorsEnabled).Visit(original);
 
             var terminal = query.ResultCardinality != ResultCardinality.Enumerable;
             var outer = terminal ? original as MethodCallExpression : null;
