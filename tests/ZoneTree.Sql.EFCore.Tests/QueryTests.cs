@@ -86,6 +86,49 @@ public partial class ProviderTests
 public partial class ProviderTests
 {
     [Test]
+    public async Task TranslatedCharacterCodesAndIntegerText()
+    {
+        _db.AddRange(new Product { Name = "3", Revision = -15 }, new Product { Name = "Ω", Revision = 42 },
+            new Product { Name = "" });
+        await _db.SaveChangesAsync();
+        Assert.That(await _db.Products.CountAsync(p => (int)p.Name.FirstOrDefault() == 51 &&
+            p.Revision.ToString() == "-15"), Is.EqualTo(1));
+        Assert.That(_db.Products.Count(p => (long)p.Name.LastOrDefault() == 937), Is.EqualTo(1));
+        Assert.That(_db.Products.Count(p => (int)p.Name.FirstOrDefault() == 0), Is.EqualTo(1));
+        Assert.That(_db.Products.Where(p => p.Name == "").Select(p => p.Name.LastOrDefault()).Single(), Is.EqualTo(default(char)));
+    }
+
+    [Test]
+    public async Task TranslatedTimestampDifferenceRetainsSignedTicks()
+    {
+        var stamp = new DateTime(2026, 1, 2).AddTicks(37);
+        var later = stamp.AddTicks(115);
+        _db.Add(new Product { Name = "tick", Created = stamp });
+        await _db.SaveChangesAsync();
+        Assert.That(_db.Products.Count(p => (p.Created - later).Ticks == -115), Is.EqualTo(1));
+        Assert.That(await _db.Products.Select(p => later - p.Created).SingleAsync(), Is.EqualTo(TimeSpan.FromTicks(115)));
+        Assert.That(_db.Products.Count(p => (p.Created - new DateTime(2026, 1, 2)).Ticks == 37), Is.EqualTo(1));
+        Assert.That(await _db.Products.Where(p => p.Created.AddTicks(5) - p.Created == TimeSpan.FromTicks(5))
+            .CountAsync(), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task TranslatedExclusiveOrPreservesSignsAndNulls()
+    {
+        _db.AddRange(new Product { Name = "one", Revision = -7, Group = 9, Active = true },
+            new Product { Name = "two", Revision = 8 });
+        await _db.SaveChangesAsync();
+        var mask = 13;
+        Assert.That(await _db.Products.CountAsync(p => (p.Revision ^ mask) == (-7 ^ 13)), Is.EqualTo(1));
+        Assert.That(_db.Products.OrderBy(p => p.Id).Select(p => p.Group ^ mask).ToArray(),
+            Is.EqualTo(new int?[] { 9 ^ 13, null }));
+        Assert.That(_db.Products.Count(p => p.Active ^ (p.Revision < 0)), Is.Zero);
+        Assert.That(_db.Products.OrderBy(p => p.Id)
+            .Select(p => (p.Group.HasValue ? (bool?)p.Active : null) ^ (bool?)true).ToArray(),
+            Is.EqualTo(new bool?[] { false, null }));
+    }
+
+    [Test]
     public async Task MoreServerSideMethods()
     {
         var date = new DateOnly(2024, 1, 31);

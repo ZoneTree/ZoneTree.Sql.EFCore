@@ -27,6 +27,8 @@ EF orders commands by dependency. Adjacent inserts can share one statement when 
 
 EF controls transactions across batches. A zero-row update or delete raises `DbUpdateConcurrencyException` before commit. This is separate from a serialization conflict reported by the engine. With retries enabled, an operation can run more than once. Keep external effects out of the replayable unit. EF can buffer reads when using a retrying execution strategy.
 
+For `ExecuteUpdate` queries with more than two table sources, EF projects the source query into a subquery and joins it to the update target by primary key. This keeps references to the target inside the scope of the original joins. ZoneTree cannot resolve the update target alias in a later `JOIN ... ON` within `UPDATE ... FROM`.
+
 Migration history uses the EF history table. Concurrent migrators update a common key in `__EFMigrationsLock` within the migration transaction. Serializable conflict detection can reject one migrator. This mechanism provides no exclusion for SQL that explicitly suppresses transactions. Run such migrations with a single migration worker.
 
 ## Table rebuilds

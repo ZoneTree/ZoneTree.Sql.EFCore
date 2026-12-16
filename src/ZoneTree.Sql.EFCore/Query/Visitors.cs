@@ -13,6 +13,43 @@ internal sealed class ScalarVisitorFactory(RelationalSqlTranslatingExpressionVis
         QueryCompilationContext context, QueryableMethodTranslatingExpressionVisitor visitor)
         : RelationalSqlTranslatingExpressionVisitor(dependencies, context, visitor)
     {
+        protected override Expression VisitBinary(BinaryExpression node)
+        {
+            var sql = Dependencies.SqlExpressionFactory;
+            if (node.NodeType == ExpressionType.Subtract &&
+                (Nullable.GetUnderlyingType(node.Type) ?? node.Type) == typeof(TimeSpan) &&
+                (Nullable.GetUnderlyingType(node.Left.Type) ?? node.Left.Type) == typeof(DateTime) &&
+                Visit(node.Left) is SqlExpression left && Visit(node.Right) is SqlExpression right)
+            {
+                // Both timestamps and durations use 100 ns ticks. Keep the
+                // result's TimeSpan mapping separate from the operands.
+                // Inline DateTime literals are quoted text, unlike parameters.
+                SqlExpression Ticks(SqlExpression value) => value is SqlConstantExpression { Value: DateTime date }
+                    ? sql.Constant(date.Ticks) : sql.Convert(value, typeof(long));
+                return sql.Convert(sql.Subtract(Ticks(left), Ticks(right)), typeof(TimeSpan));
+            }
+
+            var result = base.VisitBinary(node);
+            if (result is not SqlBinaryExpression { OperatorType: ExpressionType.ExclusiveOr } xor) return result;
+            if (xor.Type == typeof(bool))
+            {
+                var different = sql.NotEqual(xor.Left, xor.Right);
+                if (node.Type != typeof(bool?)) return different;
+                var both = sql.AndAlso(sql.IsNotNull(xor.Left), sql.IsNotNull(xor.Right));
+                return sql.Case([new CaseWhenClause(both, different)], null);
+            }
+            // ZoneTree supports &, | and ~. Avoid evaluating volatile calls twice.
+            if (!Repeatable(xor.Left) || !Repeatable(xor.Right)) return QueryCompilationContext.NotTranslatedExpression;
+            return sql.And(sql.Or(xor.Left, xor.Right), sql.Not(sql.And(xor.Left, xor.Right)));
+
+            static bool Repeatable(SqlExpression value) => value switch
+            {
+                ColumnExpression or SqlParameterExpression or SqlConstantExpression => true,
+                SqlUnaryExpression unary => Repeatable(unary.Operand),
+                _ => false
+            };
+        }
+
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
             // EF turns a literal byte array in Enumerable calls into an inline
@@ -31,10 +68,25 @@ internal sealed class ScalarVisitorFactory(RelationalSqlTranslatingExpressionVis
         }
 
         protected override Expression VisitUnary(UnaryExpression node)
-            => node.NodeType == ExpressionType.ArrayLength && node.Operand.Type == typeof(byte[]) &&
-               Visit(node.Operand) is SqlExpression bytes && bytes.TypeMapping?.ElementTypeMapping == null
-                ? Dependencies.SqlExpressionFactory.Function("length", [bytes], true, [true], typeof(int))
-                : base.VisitUnary(node);
+        {
+            var sql = Dependencies.SqlExpressionFactory;
+            if (node.NodeType == ExpressionType.ArrayLength && node.Operand.Type == typeof(byte[]) &&
+                Visit(node.Operand) is SqlExpression bytes && bytes.TypeMapping?.ElementTypeMapping == null)
+                return sql.Function("length", [bytes], true, [true], typeof(int));
+
+            var result = base.VisitUnary(node);
+            // A char is stored as text. Casting '3' to INTEGER yields 3, but
+            // the CLR conversion to a numeric type must return 51.
+            if (result is SqlUnaryExpression { OperatorType: ExpressionType.Convert, Operand: var operand } cast &&
+                operand.Type == typeof(char) && operand.TypeMapping?.Converter == null &&
+                Type.GetTypeCode(cast.Type) is TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt16
+                    or TypeCode.Double or TypeCode.Single or TypeCode.Decimal)
+            {
+                var code = sql.Function("unicode", [operand], true, [true], typeof(int));
+                return cast.Type == typeof(int) ? code : sql.Convert(code, cast.Type, cast.TypeMapping);
+            }
+            return result;
+        }
     }
 }
 
@@ -55,6 +107,15 @@ internal sealed class CollectionVisitorFactory(QueryableMethodTranslatingExpress
 
         private CollectionVisitor(CollectionVisitor parent) : base(parent) => _context = parent._context;
         protected override QueryableMethodTranslatingExpressionVisitor CreateSubqueryVisitor() => new CollectionVisitor(this);
+
+        protected override bool IsValidSelectExpressionForExecuteUpdate(SelectExpression select,
+            TableExpressionBase target, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TableExpression? table)
+        {
+            // UPDATE ... FROM cannot bind the target alias inside a later JOIN
+            // predicate. Let EF join a projected subquery by primary key.
+            table = null;
+            return select.Tables.Count <= 2 && base.IsValidSelectExpressionForExecuteUpdate(select, target, out table);
+        }
 
         protected override ShapedQueryExpression TransformJsonQueryToTable(JsonQueryExpression json)
         {

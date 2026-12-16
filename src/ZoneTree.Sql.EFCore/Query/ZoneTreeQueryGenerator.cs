@@ -126,9 +126,10 @@ internal sealed class ZoneTreeQueryGenerator(QuerySqlGeneratorDependencies depen
         return expression;
     }
 
-    protected override Expression VisitCrossApply(CrossApplyExpression expression)
-        => throw new NotSupportedException("ZoneTree.Sql does not support CROSS APPLY.");
+    internal static NotSupportedException UnsupportedApply(TableExpressionBase table)
+        => new(table is CrossApplyExpression ? "ZoneTree.Sql does not support CROSS APPLY."
+            : "ZoneTree.Sql does not support OUTER APPLY.");
 
-    protected override Expression VisitOuterApply(OuterApplyExpression expression)
-        => throw new NotSupportedException("ZoneTree.Sql does not support OUTER APPLY.");
+    protected override Expression VisitCrossApply(CrossApplyExpression expression) => throw UnsupportedApply(expression);
+    protected override Expression VisitOuterApply(OuterApplyExpression expression) => throw UnsupportedApply(expression);
 }

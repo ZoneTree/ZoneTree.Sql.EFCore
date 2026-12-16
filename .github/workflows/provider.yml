@@ -37,7 +37,7 @@ jobs:
         if: ${{ !inputs.publish }}
         with:
           repository: ZoneTree/ZoneTree.Sql
-          ref: 576ac74bef4c5328c8c87f32053eaa0282461514
+          ref: 944d5c915112caabec1150d1e62cbda242442af4
           path: ZoneTree.Sql
       - uses: actions/checkout@v7
         if: ${{ !inputs.publish }}

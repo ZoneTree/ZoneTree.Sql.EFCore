@@ -101,6 +101,11 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
         if (method.DeclaringType == typeof(Enumerable) && method.Name == nameof(Enumerable.SequenceEqual)
             && args.Count == 2 && args.All(a => a.Type == typeof(byte[]) && a.TypeMapping?.ElementTypeMapping == null))
             return sql.Equal(args[0], args[1]);
+        if (instance != null && method.Name == nameof(object.ToString) && args.Count == 0 &&
+            !instance.Type.IsEnum && instance.TypeMapping?.Converter == null && Type.GetTypeCode(instance.Type) is
+                TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16 or
+                TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.Char)
+            return sql.Coalesce(sql.Convert(instance, typeof(string)), sql.Constant(""));
         if (method.DeclaringType == typeof(Math) || method.DeclaringType == typeof(MathF) ||
             method.DeclaringType == typeof(decimal))
         {
@@ -121,8 +126,14 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
         if (method.DeclaringType == typeof(Enumerable) && type == typeof(char) && args.Count == 1
             && args[0].Type == typeof(string)
             && method.Name is nameof(Enumerable.FirstOrDefault) or nameof(Enumerable.LastOrDefault))
-            return Call("substr", type, args[0], sql.Constant(method.Name == nameof(Enumerable.FirstOrDefault) ? 1 : -1),
-                sql.Constant(1));
+        {
+            // An empty string has no substring, but FirstOrDefault and
+            // LastOrDefault both return the NUL character in that case.
+            var index = method.Name == nameof(Enumerable.FirstOrDefault) ? 1 : -1;
+            return sql.Case([new CaseWhenClause(sql.Equal(args[0], sql.Constant("")),
+                Call("char", type, sql.Constant(0)))],
+                Call("substr", type, args[0], sql.Constant(index), sql.Constant(1)));
+        }
 
         if (method.DeclaringType == typeof(DateOnly) && method.Name == nameof(DateOnly.FromDateTime))
             return sql.Convert(Call("date", typeof(string), args[0]), type);
@@ -236,7 +247,10 @@ internal sealed class Translator(ISqlExpressionFactory sql) : IMethodCallTransla
     {
         var fraction = sql.Modulo(ticks, sql.Constant(TimeSpan.TicksPerSecond));
         var suffix = Call("printf", typeof(string), sql.Constant(".%07d"), fraction);
-        return sql.Convert(sql.Add(whole, suffix), type);
+        // EF compensates string concatenation with empty strings. When an
+        // optional join has no row, that would cast a bare fraction to a date.
+        var value = sql.Case([new CaseWhenClause(sql.IsNotNull(whole), sql.Add(whole, suffix))], null);
+        return sql.Convert(value, type);
     }
 
     private SqlExpression? TranslateAddition(SqlExpression instance, SqlExpression amount, Type type, string method)

@@ -22,6 +22,13 @@ internal sealed class ZoneTreeShaperFactory(
     {
         protected override Expression VisitExtension(Expression node)
         {
+            // Reject APPLY before EF compiles a collection shaper. Otherwise
+            // an IQueryable projection can fail with a delegate type mismatch.
+            if (node is ShapedQueryExpression { QueryExpression: SelectExpression { Tables: { Count: > 1 } tables } })
+                for (int i = 1; i < tables.Count; i++)
+                    if (tables[i] is CrossApplyExpression or OuterApplyExpression)
+                        throw ZoneTreeQueryGenerator.UnsupportedApply(tables[i]);
+
             var original = base.VisitExtension(node);
             if (node is not ShapedQueryExpression { QueryExpression: SelectExpression select } query
                 || QueryCompilationContext.IsBuffering || select.Tables.Any(t => t is FromSqlExpression))
