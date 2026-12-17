@@ -6,6 +6,10 @@
     <!-- EF 11 generates in a portable inner build and consumes the file list
          in a RID-specific outer build. Both must read the same manifest. -->
     <EFGeneratedSourcesPublishFile>$(BaseIntermediateOutputPath)$(Configuration).$(TargetFramework).EFGeneratedSources.Publish.txt</EFGeneratedSourcesPublishFile>
+    <!-- EF's interceptor generator writes nullable annotations without a #nullable directive. -->
+    <NoWarn>$(NoWarn);CS8669</NoWarn>
+    <!-- EF 10 still emits the obsolete InterceptsLocation(path, line, column) form; EF 11 does not. -->
+    <NoWarn Condition="'$(EFCoreMajor)' == '10'">$(NoWarn);CS9270</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/ZoneTree.Sql.EFCore.Generators/ZoneTree.Sql.EFCore.Generators.csproj"

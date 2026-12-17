@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using ZoneTree.Sql.Server;
 using Microsoft.EntityFrameworkCore;
@@ -74,8 +75,17 @@ public sealed class SmokeContext : DbContext
 {
     private readonly string? _server;
     private readonly bool _native = true;
+    // EF Core marks every DbContext constructor as not fully trim and AOT safe.
+    // This app precompiles its queries, and CI runs the published binary to prove them.
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = DbContextJustification)]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = DbContextJustification)]
     public SmokeContext() { }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = DbContextJustification)]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = DbContextJustification)]
     public SmokeContext(string? server, bool native) => (_server, _native) = (server, native);
+
+    private const string DbContextJustification = "Queries are precompiled and verified in the published binary.";
     public DbSet<Item> Items => Set<Item>();
     protected override void OnConfiguring(DbContextOptionsBuilder builder)
     {

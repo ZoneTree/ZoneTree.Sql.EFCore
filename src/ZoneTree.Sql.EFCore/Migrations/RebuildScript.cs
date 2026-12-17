@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore.Migrations.Internal;
 using ZoneTree.Sql.Parsing;
 
@@ -5,14 +6,25 @@ namespace ZoneTree.Sql.EFCore;
 
 // EF supplies the migration range to IMigrator, but only one migration's
 // operations to IMigrationsSqlGenerator. Keep the range scoped to this call.
+// Repeat IMigrator's trimming and Native AOT annotations, which ILC requires
+// every implementation to match.
 #pragma warning disable EF1001
 internal sealed class ZoneTreeMigrator(Migrator inner, IMigrationsSqlGenerator generator) : IMigrator
 {
+    private const string Trimming = "Migration generation currently isn't compatible with trimming";
+    private const string NativeAot = "Migrations operations are not supported with NativeAOT";
+
+    [RequiresUnreferencedCode(Trimming), RequiresDynamicCode(NativeAot)]
     public void Migrate(string? targetMigration = null) => inner.Migrate(targetMigration);
+
+    [RequiresUnreferencedCode(Trimming), RequiresDynamicCode(NativeAot)]
     public Task MigrateAsync(string? targetMigration = null, CancellationToken cancellationToken = default)
         => inner.MigrateAsync(targetMigration, cancellationToken);
+
+    [RequiresDynamicCode(NativeAot)]
     public bool HasPendingModelChanges() => inner.HasPendingModelChanges();
 
+    [RequiresUnreferencedCode(Trimming), RequiresDynamicCode(NativeAot)]
     public string GenerateScript(string? fromMigration = null, string? toMigration = null,
         MigrationsSqlGenerationOptions options = MigrationsSqlGenerationOptions.Default)
     {
