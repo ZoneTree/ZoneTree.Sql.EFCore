@@ -37,13 +37,13 @@ jobs:
         if: ${{ !inputs.publish }}
         with:
           repository: ZoneTree/ZoneTree.Sql
-          ref: 944d5c915112caabec1150d1e62cbda242442af4
+          ref: a18f62b6fb0e6f039549e01662035976d46974fc
           path: ZoneTree.Sql
       - uses: actions/checkout@v7
         if: ${{ !inputs.publish }}
         with:
           repository: ZoneTree/ZoneTree.Sql.Server
-          ref: 699640b5691f0fc46ede5aaefba00a15043eb8dc
+          ref: 32c452b2af10a090c2183cbbf5ecdb24ab921dd7
           path: ZoneTree.Sql.Server
       - uses: actions/setup-dotnet@v6
         with:

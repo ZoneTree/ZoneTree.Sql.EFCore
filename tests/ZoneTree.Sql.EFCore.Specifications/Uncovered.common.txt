@@ -1,6 +1,5 @@
 Microsoft.EntityFrameworkCore.AdHocMiscellaneousQueryTestBase
 Microsoft.EntityFrameworkCore.ApiConsistencyTestBase`1
-Microsoft.EntityFrameworkCore.CompositeKeyEndToEndTestBase`1
 Microsoft.EntityFrameworkCore.DataAnnotationRelationalTestBase`1
 Microsoft.EntityFrameworkCore.DataAnnotationTestBase`1
 Microsoft.EntityFrameworkCore.DataBindingTestBase`1
@@ -56,7 +55,6 @@ Microsoft.EntityFrameworkCore.Query.NorthwindEFPropertyIncludeQueryTestBase`1
 Microsoft.EntityFrameworkCore.Query.NorthwindQueryTaggingQueryTestBase`1
 Microsoft.EntityFrameworkCore.Query.NorthwindSqlQueryTestBase`1
 Microsoft.EntityFrameworkCore.Query.NorthwindStringIncludeQueryTestBase`1
-Microsoft.EntityFrameworkCore.Query.NullKeysTestBase`1
 Microsoft.EntityFrameworkCore.Query.OperatorsProceduralQueryTestBase
 Microsoft.EntityFrameworkCore.Query.OperatorsQueryTestBase
 Microsoft.EntityFrameworkCore.Query.PrecompiledQueryRelationalTestBase
@@ -71,10 +69,8 @@ Microsoft.EntityFrameworkCore.Query.WarningsTestBase`1
 Microsoft.EntityFrameworkCore.RelationalServiceCollectionExtensionsTestBase
 Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelRelationalTestBase
 Microsoft.EntityFrameworkCore.Scaffolding.CompiledModelTestBase
-Microsoft.EntityFrameworkCore.SeedingTestBase
 Microsoft.EntityFrameworkCore.SerializationTestBase`1
 Microsoft.EntityFrameworkCore.SpatialTestBase`1
-Microsoft.EntityFrameworkCore.StoreGeneratedTestBase`1
 Microsoft.EntityFrameworkCore.TwoDatabasesTestBase
 Microsoft.EntityFrameworkCore.Types.RelationalTypeTestBase`2
 Microsoft.EntityFrameworkCore.Types.TypeTestBase`2

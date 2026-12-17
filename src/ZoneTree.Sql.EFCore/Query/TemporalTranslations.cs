@@ -19,11 +19,19 @@ internal sealed partial class Translator
     internal static SqlExpression? AtOffset(ISqlExpressionFactory factory, SqlExpression value, TimeSpan offset)
     {
         if (offset.Ticks % TimeSpan.TicksPerMinute != 0 || Math.Abs(offset.TotalHours) > 14) return null;
-        // A constructor supplies a wall clock. ToOffset supplies an instant,
-        // so shift its UTC ticks before formatting the new wall clock.
-        var ticks = value.Type == typeof(DateTimeOffset)
-            ? factory.Add(TemporalTicks(factory, factory.Convert(value, typeof(DateTime))), factory.Constant(offset.Ticks))
-            : TemporalTicks(factory, value);
+        // A constructor supplies a wall clock and ToOffset supplies UTC. Check
+        // the other clock before formatting, since a vectorized predicate can
+        // evaluate the timestamp cast even for rows excluded by another filter.
+        var fromUtc = value.Type == typeof(DateTimeOffset);
+        var source = TemporalTicks(factory, fromUtc ? factory.Convert(value, typeof(DateTime)) : value);
+        var shift = fromUtc ? offset.Ticks : -offset.Ticks;
+        var valid = shift switch
+        {
+            > 0 => factory.LessThanOrEqual(source, factory.Constant(DateTime.MaxValue.Ticks - shift)),
+            < 0 => factory.GreaterThanOrEqual(source, factory.Constant(-shift)),
+            _ => factory.IsNotNull(source)
+        };
+        var ticks = fromUtc ? factory.Add(source, factory.Constant(offset.Ticks)) : source;
         var seconds = factory.Divide(ticks, factory.Constant(TimeSpan.TicksPerSecond));
         var unix = factory.Subtract(seconds, factory.Constant(DateTime.UnixEpoch.Ticks / TimeSpan.TicksPerSecond));
         var whole = factory.Function("datetime", [unix, factory.Constant("unixepoch")], true, [true, false], typeof(string));
@@ -31,7 +39,7 @@ internal sealed partial class Translator
         var suffix = (offset < TimeSpan.Zero ? "-" : "+") + offset.Duration().ToString(@"hh\:mm");
         var stamp = factory.Function("printf", [factory.Constant("%s.%07d" + suffix), whole, fraction],
             true, [false, false, false], typeof(DateTimeOffset));
-        return factory.Case([new CaseWhenClause(factory.IsNotNull(whole), stamp)], null);
+        return factory.Case([new CaseWhenClause(valid, stamp)], null);
     }
 
     private SqlExpression? DurationMember(SqlExpression value, string name)

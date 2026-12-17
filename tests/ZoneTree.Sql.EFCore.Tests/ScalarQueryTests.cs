@@ -47,6 +47,42 @@ public partial class ProviderTests
     }
 
     [Test]
+    public async Task OffsetConstructorsCheckUtcBoundsBeforeComparingInstants()
+    {
+        var first = DateTime.MinValue.AddHours(14);
+        var last = DateTime.MaxValue.AddHours(-14);
+        _db.AddRange(
+            new Product { Name = "before", Created = first.AddTicks(-1) },
+            new Product { Name = "first", Created = first },
+            new Product { Name = "last", Created = last },
+            new Product { Name = "after", Created = last.AddTicks(1) });
+        await _db.SaveChangesAsync();
+
+        var lower = _db.Products.Where(p => p.Created >= first &&
+            new DateTimeOffset(p.Created, new TimeSpan(14, 0, 0)) == DateTimeOffset.MinValue);
+        var upper = _db.Products.Where(p => p.Created <= last &&
+            new DateTimeOffset(p.Created, new TimeSpan(-14, 0, 0)) == DateTimeOffset.MaxValue);
+        Assert.That((await lower.SingleAsync()).Name, Is.EqualTo("first"));
+        Assert.That(upper.Single().Name, Is.EqualTo("last"));
+    }
+
+    [Test]
+    public async Task ChangingOffsetChecksLocalClockBoundsAndPreservesTheLastTick()
+    {
+        await using var db = Documents();
+        var first = DateTimeOffset.MinValue.AddHours(14);
+        var last = DateTimeOffset.MaxValue.AddHours(-14);
+        db.AddRange(new Document { Event = first.AddTicks(-1) }, new Document { Event = first },
+            new Document { Event = last }, new Document { Event = last.AddTicks(1) });
+        await db.SaveChangesAsync();
+
+        var lower = db.Documents.Where(d => d.Event >= first && d.Event.ToOffset(new TimeSpan(-14, 0, 0)) == first);
+        var upper = db.Documents.Where(d => d.Event <= last && d.Event.ToOffset(new TimeSpan(14, 0, 0)) == last);
+        Assert.That((await lower.SingleAsync()).Event, Is.EqualTo(first));
+        Assert.That(upper.Single().Event, Is.EqualTo(last));
+    }
+
+    [Test]
     public async Task PreEpochAndSignedDurations()
     {
         await using var db = Documents();

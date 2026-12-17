@@ -20,6 +20,8 @@
 
 LINQ casts the default `DateTimeOffset` text to `TIMESTAMP` for comparisons. This can prevent use of an ordinary text index. Raw SQL, uniqueness constraints, grouping and distinct values still follow stored text semantics. Use a UTC column when database constraints must identify equivalent instants. Custom value converters determine their own representation.
 
+For a constant offset, the translated `DateTimeOffset(DateTime, TimeSpan)` constructor and `ToOffset` check both UTC and local time bounds. An out-of-range conversion produces SQL NULL. This lets a query filter out those rows even when the engine evaluates the conversion first.
+
 Stored primitive lists and arrays use EF’s JSON serialization. Collection predicates use `json_each` with typed values and numeric indexes. An explicit `EF.Parameter(values)` can send a primitive collection as one JSON parameter. Ordinary `Contains` queries on compatible lists retain native `IN` binding. Indexes into primitive collections can reference the outer row. Mapping a nested list through a scalar converter requires a comparer that snapshots the inner lists. LINQ traversal of those converted lists is unsupported.
 
 For binary data, `byte[]` defaults to BLOB and supports `Length`, `SequenceEqual`, `Any()`, `Contains`, `First()`, indexing and `ElementAt(int)`. Searches and indexing work on raw bytes, including zero and values above 127. Guard indexes with a length check. An out-of-range index produces SQL NULL. EF encodes byte array properties inside JSON documents as Base64 strings. Direct member comparisons, projections and lengths use that encoding.
@@ -46,6 +48,8 @@ Validation sees the result after SQL evaluation. For example, use `CAST(Price AS
 
 The provider supports table splitting, entity splitting and the TPH, TPT and TPC inheritance strategies. For TPC, assign unique keys across the entire hierarchy, for example client-generated GUIDs. Independent integer primary keys in each table can collide. ZoneTree has no shared sequence for the hierarchy.
 
+Global filters on the hierarchy root apply to derived sets and included collections. `IgnoreQueryFilters()` affects only the current query. For a many-to-many include that pages the first collection with `Skip` and `Take` and filters the next collection, use `AsSplitQuery()`. EF generates an unsupported `OUTER APPLY` for that shape in a single query.
+
 ZoneTree automatically generates integer keys for a single INTEGER primary key. For an owned collection that uses a generated integer, configure the element key separately from the owner foreign key.
 
 ```csharp
@@ -58,6 +62,8 @@ modelBuilder.Entity<Order>().OwnsMany(o => o.Lines, lines =>
 ```
 
 With a composite key such as `(OrderId, LineNumber)`, assign each line number explicitly. When changing to a single key on an existing table, first ensure the values are unique across owners. Keep a CLR key on elements that must survive detaching and reattaching a graph. A detached entity loses its shadow key.
+
+A composite key can combine a database default with a client-generated GUID. `ValueGeneratedOnAdd()` alone does not create an integer sequence within each partition. For an optional composite relationship, a null in any foreign key component leaves the navigation unmatched.
 
 With notification tracking and automatic change detection disabled, mutate a collection that raises change notifications such as `ObservableHashSet<T>`. Replacing it with a plain `List<T>` breaks notification tracking.
 
@@ -76,6 +82,7 @@ With `EnableConflictRetries()`, run an explicit transaction inside `Database.Cre
 ## Database administration and migrations
 
 - Provision a server database separately. `EnsureCreated` creates tables in the selected database. `EnsureDeleted` only resets private in-memory stores. Persistent paths, shared stores and server databases require explicit administration.
+- Configure `UseSeeding` for `EnsureCreated` and `UseAsyncSeeding` for `EnsureCreatedAsync`. These callbacks can run again on an existing schema. Check for the seed rows before inserting. If the callback throws or observes cancellation, EF rolls back the callback's writes. Tables and `HasData` rows created before that transaction remain. Retry with a fresh context.
 - Table creation supports primary, unique, check and foreign-key constraints, including cyclic references, plus generated columns. Common migration operations include table and column renames, adding and dropping columns where the engine permits, and creating and dropping indexes. Index renames require the target model.
 - Column and constraint changes use a transactional rebuild when a target model is available. The provider handles incoming foreign keys, including self-references and all five delete actions. It recreates modeled indexes, preserves additional indexes and triggers, and regenerates computed columns. Column renames use the engine's dependency rewriting. The provider checks directly dependent views after the swap.
 - EF can pair a table rename with a primary key name change. The provider handles adjacent drop-key, rename-table and add-key operations by renaming first and rebuilding against the new name. Adding a column with a nonconstant SQL default also uses a rebuild. A conversion from text to JSON checks existing documents during the copy. Malformed JSON aborts the transaction. Valid text retains whitespace and numeric formatting. Validation checks syntax only, so verify that the contents also match the CLR model.
@@ -112,6 +119,10 @@ The [scalar suites](../tests/ZoneTree.Sql.EFCore.Specifications/ScalarTests.cs) 
 The [data type suites](../tests/ZoneTree.Sql.EFCore.Specifications/DataTypeTests.cs) exercise built-in types, provider conversions, custom comparers and converter round trips. The [mapping suites](../tests/ZoneTree.Sql.EFCore.Specifications/MappingTests.cs) cover table sharing, entity splitting, TPT and TPC queries with assigned TPC keys. The [graph suites](../tests/ZoneTree.Sql.EFCore.Specifications/GraphTests.cs) exercise cascades, orphan deletion, alternate keys, owned collections and relationship changes under snapshot and notification tracking.
 
 The [advanced mapping suites](../tests/ZoneTree.Sql.EFCore.Specifications/AdvancedMappingTests.cs) cover optional dependents, owned entities, shared types and split collection queries. EF Core 11 also provides suites combining TPH, TPT and TPC with JSON and table splitting. The TPC fixtures use assigned keys.
+
+The [inheritance suites](../tests/ZoneTree.Sql.EFCore.Specifications/InheritanceIntegrityTests.cs) test global filters across all three strategies. They also cover TPT and TPC relationships and many-to-many includes with and without tracking in single and split queries. Repeating a TPT include checks that the cached plan still returns the correct derived types.
+
+The [key tests](../tests/ZoneTree.Sql.EFCore.Specifications/KeyIntegrityTests.cs) cover nullable relationships, propagation of generated composite keys and rollback on duplicate keys. The [store-generated value tests](../tests/ZoneTree.Sql.EFCore.Specifications/StoreGeneratedTests.cs) check defaults, computed columns, GUID conversions, save behavior and batched `RETURNING` results. The [seeding tests](../tests/ZoneTree.Sql.EFCore.Specifications/SeedingTests.cs) check tracking state, rollback and retry after failure or cancellation.
 
 The [interception suites](../tests/ZoneTree.Sql.EFCore.Specifications/InterceptionTests.cs) exercise connections, commands, query expressions, transactions and `SaveChanges` with and without a diagnostic listener. They also cover materialization with owned JSON collections and context pooling. [Transaction retry tests](../tests/ZoneTree.Sql.EFCore.Tests/TransactionRetryTests.cs) inject a conflict or cancellation at the second write and check the persisted values and transaction events. [Raw SQL read tests](../tests/ZoneTree.Sql.EFCore.Tests/RawSqlReadTests.cs) cover retries, invalid values, nested results and reordered columns.
 
