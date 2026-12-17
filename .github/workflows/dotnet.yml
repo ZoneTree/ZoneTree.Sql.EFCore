@@ -93,11 +93,7 @@ jobs:
             dotnet pack "src/$provider" -c Release --no-build -o artifacts/packages
           done
       - name: Run a consumer of the packaged providers
-        shell: bash
-        run: |
-          project=tests/ZoneTree.Sql.EFCore.PackageSmoke
-          dotnet restore "$project" --source artifacts/packages --source https://api.nuget.org/v3/index.json
-          dotnet run --project "$project" -c Release --no-restore
+        run: dotnet run --project tests/ZoneTree.Sql.EFCore.PackageSmoke -c Release
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux'
         with:
