@@ -1,7 +1,12 @@
-.tmp/
-bin/
-obj/
 .vs/
+.idea/
+bin/
+publish/
+obj/
+artifacts/
 *.user
+.tmp/
+scripts/__pycache__/
 TestResults/
 BenchmarkDotNet.Artifacts/
+benchmarks/**/out/

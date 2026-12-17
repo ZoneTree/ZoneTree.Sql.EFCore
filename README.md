@@ -1,17 +1,42 @@
+![ZoneTree.Sql.EFCore · One DbContext for embedded and server databases](https://raw.githubusercontent.com/ZoneTree/ZoneTree.Sql.EFCore/main/docs/images/banner.svg)
+
 # ZoneTree.Sql.EFCore
 
-An Entity Framework Core relational provider for embedded [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql) and [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server). Both modes use the same model, LINQ translator, type mappings, change tracking and migrations.
+[![NuGet embedded](https://img.shields.io/nuget/v/ZoneTree.Sql.EFCore.svg?label=ZoneTree.Sql.EFCore)](https://www.nuget.org/packages/ZoneTree.Sql.EFCore/)
+[![NuGet server](https://img.shields.io/nuget/v/ZoneTree.Sql.EFCore.Server.svg?label=ZoneTree.Sql.EFCore.Server)](https://www.nuget.org/packages/ZoneTree.Sql.EFCore.Server/)
+[![Build and Test](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/actions/workflows/dotnet.yml)
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4.svg)
+[![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/d9aDtzVNNv)
 
-| Package | Configuration | Dependency |
+**Use Entity Framework Core with [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql) inside your application or connect to [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server) over TCP.** Switch between them by changing how you configure your `DbContext`. Keep the same entities, LINQ queries and migrations.
+
+The providers use ZoneTree's native sessions for eligible queries and writes by default. EF Core handles change tracking, relationships, transactions and optimistic concurrency. You can use command interceptors and ADO.NET on either connection.
+
+[Quick start](#quick-start) · [Server connections](#connect-to-a-server) · [Types and LINQ](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/docs/compatibility.md) · [Migrations](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/docs/migrations.md) · [Performance](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/docs/perf.md)
+
+## Choose a package
+
+Match the package major version to your **EF Core** version. Use `10.*` for EF Core 10 and `11.*` for EF Core 11.
+
+| Where the database runs | NuGet package | Configure the context |
 | --- | --- | --- |
-| `ZoneTree.Sql.EFCore` | `UseZoneTreeSql` | ZoneTree.Sql |
-| `ZoneTree.Sql.EFCore.Server` | `UseZoneTreeSqlServer` | Core provider and ZoneTree.Sql.Client |
+| In memory, in a directory or in a single file | [ZoneTree.Sql.EFCore](https://www.nuget.org/packages/ZoneTree.Sql.EFCore/) | `UseZoneTreeSql` |
+| On a database server | [ZoneTree.Sql.EFCore.Server](https://www.nuget.org/packages/ZoneTree.Sql.EFCore.Server/) | `UseZoneTreeSqlServer` |
 
-This is a preview. Match the package major version to EF Core 10 or 11. The native APIs require ZoneTree.Sql and ZoneTree.Sql.Client 1.0.7. Use local source checkouts until those versions are available on your package feed.
+The server package includes the embedded provider as a dependency. Install just the server package if your application uses both.
 
-## Try it in memory
+## Quick start
 
-Reference the embedded project or package and run this console program.
+Create a console app with the .NET 11 SDK.
+
+```bash
+dotnet new console -n Inventory
+cd Inventory
+dotnet add package ZoneTree.Sql.EFCore --version "11.*"
+```
+
+Replace `Program.cs` with this example. It creates a private in-memory database, saves two products and queries the ones that need restocking.
 
 ```csharp
 using Microsoft.EntityFrameworkCore;
@@ -23,19 +48,19 @@ var options = new DbContextOptionsBuilder<Shop>()
 await using var shop = new Shop(options);
 await shop.Database.EnsureCreatedAsync();
 
-var item = new Product { Name = "Keyboard", Price = 49.90m };
-shop.Products.Add(item);
+shop.Products.AddRange(
+    new Product { Name = "Keyboard", Units = 12 },
+    new Product { Name = "Mouse", Units = 3 });
 await shop.SaveChangesAsync();
 
-int[] ids = [item.Id];
-var prices = await shop.Products.AsNoTracking()
-    .Where(p => ids.Contains(p.Id))
-    .OrderBy(p => p.Price)
-    .Select(p => new { p.Name, p.Price })
+var lowStock = await shop.Products.AsNoTracking()
+    .Where(p => p.Units < 5)
+    .OrderBy(p => p.Units)
+    .Select(p => new { p.Name, p.Units })
     .ToListAsync();
 
-foreach (var price in prices)
-    Console.WriteLine($"{price.Name} {price.Price:F2}");
+foreach (var item in lowStock)
+    Console.WriteLine($"{item.Name} has {item.Units} left");
 
 public sealed class Shop(DbContextOptions<Shop> options) : DbContext(options)
 {
@@ -46,93 +71,54 @@ public sealed class Product
 {
     public int Id { get; set; }
     public string Name { get; set; } = "";
-    [Precision(12, 2)] public decimal Price { get; set; }
+    public int Units { get; set; }
 }
 ```
 
-For a directory database use `UseZoneTreeSql("Data Source=data/shop")`. For a single file use `UseZoneTreeSql("Data Source=shop.ztdb;Single File=True")`.
+Run `dotnet run`. The application prints `Mouse has 3 left`.
 
-For a server, reference the server provider, provision the database on the server and supply its client connection string through configuration.
+### Keep the data on disk
+
+Use `Data Source=data/shop` for a directory or `Data Source=shop.ztdb;Single File=True` for a single file. The sample inserts rows on every run. For a database that evolves with your application, start with [migrations](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/docs/migrations.md) in place of `EnsureCreatedAsync`.
+
+### Connect to a server
+
+Install `ZoneTree.Sql.EFCore.Server` for your EF Core major. [Create a database on the server](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/ztsqld.md) and set `SHOP_CONNECTION` to its client connection string. Replace the options block in the example.
 
 ```csharp
+var connectionString = Environment.GetEnvironmentVariable("SHOP_CONNECTION")
+    ?? throw new InvalidOperationException("Set SHOP_CONNECTION.");
+
 var options = new DbContextOptionsBuilder<Shop>()
-    .UseZoneTreeSqlServer(connectionString, o => o.MaxBatchSize(64))
+    .UseZoneTreeSqlServer(connectionString)
     .Options;
 ```
 
-Both methods also accept an existing driver connection. The caller retains ownership unless `contextOwnsConnection: true` is specified. Keep an externally supplied in-memory connection open while you need its contents. A private in-memory database created from a connection string lives for one context or one rental from a context pool.
-
-## Execution
-
-Generated LINQ reads and eligible write batches use the open connection's native session by default. Statements are leased from that session's cache. Flat scalar and DTO projections can read directly from the leased statement for synchronous ranges and for synchronous or asynchronous `First`, `Single` and their default-returning variants. The provider reuses EF's compiled projection and verifies result cardinality. Commands requiring interceptors, command diagnostics, EF buffering or special parameters use the regular driver. Set `o.UseNativeQueries(false)` to use the driver for all queries and writes.
-
-For many typed arrays and lists, `ids.Contains(p.Id)` becomes `"Id" IN @ids`. The query text stays the same as the number of items changes. Other collection shapes use EF's normal expansion and null handling.
-
-`SaveChanges` batches up to 64 modifications by default. Compatible inserts share a multi-row `VALUES` clause. When values are generated by the database, one `RETURNING` clause supplies the results in input order. For mixed writes the server streams a parameterized script one result at a time. The embedded provider leases a prepared statement for each part of the batch. EF controls transaction boundaries and savepoints.
-
-Automatic retries are off by default. For replayable work, `o.EnableConflictRetries()` retries write conflicts, lock timeouts and schema conflicts. With this option, execute a user-managed transaction inside `Database.CreateExecutionStrategy().ExecuteAsync(...)`. A connection failure can leave commit status unknown. The provider never retries that failure automatically.
-
-## Native AOT
-
-EF's build-time LINQ precompiler can use native parameter binding and direct terminal reads on both transports. The [AOT smoke project](tests/ZoneTree.Sql.EFCore.AotSmoke) shows the EF Tasks, Design and interceptor settings. EF's Native AOT support is experimental. Publish and test the queries your application uses.
-
-The provider packages include a C# generator that optimizes captured parameters in EF's precompiled LINQ queries. Projects referencing the source directly can enable this optimization with the [analyzer project reference](tests/ZoneTree.Sql.EFCore.AotSmoke/ZoneTree.Sql.EFCore.AotSmoke.csproj). See the [lookup measurements](docs/perf.md#native-aot-and-jit-lookup-benchmark) for latency and allocations.
-
-## Queries
-
-`DateTimeOffset` comparisons and ordering use the UTC instant and preserve the original offset for retrieval. The translator supports BLOB length and equality via `SequenceEqual`, midpoint-to-even rounding, tick-level temporal operations, primitive collection predicates, and filtering owned JSON arrays.
-
-For a complex property mapped with `ToJson()`, `ExecuteUpdate` can change several members in one database call. For example, if `Data` is a complex property, these setters share one `json_set` call and preserve the other members.
+In ASP.NET Core, register the context with the same extension method.
 
 ```csharp
-await db.Records.Where(r => r.Id == id)
-    .ExecuteUpdateAsync(setters => setters
-        .SetProperty(r => r.Data.Count, r => r.Data.Count + 1)
-        .SetProperty(r => r.Data.Active, true));
+builder.Services.AddDbContext<Shop>(options =>
+    options.UseZoneTreeSqlServer(builder.Configuration.GetConnectionString("Shop")
+        ?? throw new InvalidOperationException("Configure ConnectionStrings:Shop.")));
 ```
 
-EF rejects bulk updates inside an owned entity mapped to JSON. Use a tracked update with `SaveChanges` for that mapping.
+## Query and update data
 
-For JSON stored in string properties, paths are ordinary query values. For example, a query against a model with a `Payload` JSON column can use the following functions.
+Use `SaveChangesAsync` for a tracked graph. For a change that applies to many rows, send one SQL update without loading the entities.
 
 ```csharp
-var path = "$.items[0].sku";
-var matches = await db.Documents
-    .Where(d => EF.Functions.JsonArrayLength(d.Payload, "$.items") > 0
-        && EF.Functions.JsonExtract(d.Payload, path) == sku)
-    .ToListAsync();
+var restocked = await shop.Products
+    .Where(p => p.Units < 5)
+    .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.Units, p => p.Units + 10));
 ```
 
-`EF.Functions.JsonType`, `JsonValid` and `JsonPatch` are available in translated queries. See [compatibility](docs/compatibility.md) for limitations and [benchmarks](docs/perf.md) for measured performance.
+`ExecuteUpdateAsync` runs immediately. Reload any tracked products before using their quantities again.
 
-## Build and test
+## Documentation
 
-Use the .NET 11 SDK and C# 15. The default build targets EF Core 11. Pass `-p:EFCoreMajor=10` to build the .NET 10 line. Put the ZoneTree.Sql and ZoneTree.Sql.Server checkouts together in this repository's parent or grandparent directory, or set `-p:ZoneTreeSqlRoot=/path/to/their/parent`. Use `-p:UsePackages=true` to resolve the drivers from NuGet instead.
-
-```sh
-dotnet test -c Release
-dotnet test -c Release -p:EFCoreMajor=10
-ZONETREE_SPEC_SERVER=1 ZONETREE_SPEC_NATIVE=0 dotnet test tests/ZoneTree.Sql.EFCore.Specifications -c Release
-dotnet pack src/ZoneTree.Sql.EFCore -c Release
-dotnet pack src/ZoneTree.Sql.EFCore.Server -c Release
-```
-
-The provider tests start their own loopback server and exercise both execution paths. The selected Microsoft EF specification suites default to embedded storage with native queries enabled. Set `ZONETREE_SPEC_SERVER=1` for TCP and `ZONETREE_SPEC_NATIVE=0` for the ADO.NET command path. CI compares the individual test results across all four combinations for each EF version.
-
-The [CI workflow](.github/workflows/provider.yml) tests the two EF majors, runs an isolated package consumer and publishes a Linux x64 Native AOT smoke application for both transports. The AOT and package consumers are separate from the regular solution build. See [release and validation instructions](docs/release.md).
-
-## Migrations and tools
-
-Add the matching `Microsoft.EntityFrameworkCore.Design` package to your startup project and install a matching `dotnet-ef` tool. Use migrations from the beginning for an evolving database. `EnsureCreated` bypasses migration history.
-
-```sh
-dotnet ef migrations add Initial
-dotnet ef database update
-dotnet ef dbcontext scaffold 'Data Source=data/shop' ZoneTree.Sql.EFCore --no-onconfiguring
-```
-
-The server scaffolding provider name is `ZoneTree.Sql.EFCore.Server`. Use a named connection string for credentials. Scaffolding generates `HasCheckConstraint` calls and preserves expression indexes, view definitions and trigger bodies in the generated context. Review the stored SQL before using migrations or `EnsureCreated()` to recreate a schema.
-
-For column and constraint changes, EF can rebuild tables in a transaction, including tables with incoming foreign keys, triggers and custom indexes. Use `Database.Migrate()` or `dotnet ef database update` to plan from the live schema. For offline deployment, generate a transactional script for a specific migration range, for example `dotnet ef migrations script Initial AddConstraints`. The script checks the expected schema before replacing tables and stops on unexpected dependencies.
-
-Review the [compatibility notes](docs/compatibility.md), [implementation notes](docs/design.md) and [benchmark guide](docs/perf.md) before deploying.
+- [Connections, native queries and retries](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/docs/design.md)
+- [Type mappings, JSON, LINQ and provider limits](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/docs/compatibility.md)
+- [Migrations, seeding and reverse engineering](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/docs/migrations.md)
+- [Performance and benchmarks](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/docs/perf.md)
+- [SQL engine](https://zonetree.dev/docs/sql/) · [Server](https://zonetree.dev/docs/server/)
+- [Build, test and contribute](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/.github/CONTRIBUTING.md) · [MIT license](https://github.com/ZoneTree/ZoneTree.Sql.EFCore/blob/main/LICENSE)

@@ -1,8 +1,6 @@
 using System.Net;
 using ZoneTree.Sql.Server;
-#if LOCAL_MAPPER
 using ZoneTree.Sql.Mapper;
-#endif
 using System.Data.Common;
 using System.Diagnostics;
 using Microsoft.Data.Sqlite;
@@ -46,9 +44,7 @@ using (var statement = local.NativeSession.Prepare(sql))
     });
 }
 
-#if LOCAL_MAPPER
 Run("ZoneTree mapper", iterations, i => local.NativeSession.QuerySingle<int>("SELECT Score FROM Items WHERE Id = ?1", i));
-#endif
 
 if (args.Contains("--server"))
 {
@@ -161,9 +157,7 @@ async Task MeasureServer(string connectionString)
         if (native) Writes("Server EF", context);
     }
     MeasureDriver(remote, "Server ADO.NET");
-#if LOCAL_MAPPER
     Run("Server mapper", iterations, i => remote.NativeSession.QuerySingle<int>("SELECT Score FROM Items WHERE Id = ?1", i));
-#endif
     await using var statement = remote.NativeSession.Prepare(sql);
     Run("Server native", iterations, i =>
     {

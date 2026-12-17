@@ -1,0 +1,106 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '.github/ISSUE_TEMPLATE/**', '.github/*.md']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['docs/**', '.github/ISSUE_TEMPLATE/**', '.github/*.md']
+  workflow_dispatch:
+    inputs:
+      full_tests:
+        description: Run the full specification matrix and Native AOT smoke tests
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      full_tests:
+        description: Run the full specification matrix and Native AOT smoke tests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  drivers:
+    name: Select released SQL packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: resolve
+        run: |
+          version=$(python3 scripts/sql-version.py)
+          echo "Building against ZoneTree.Sql, Client and Server $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: drivers
+    name: EF Core ${{ matrix.ef }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ef: [10, 11]
+        os: >-
+          ${{ fromJSON(github.event_name == 'push'
+              && '["ubuntu-latest", "windows-latest"]'
+              || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      EFCoreMajor: ${{ matrix.ef }}
+      ZoneTreeSqlVersion: ${{ needs.drivers.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - run: dotnet --info
+      - run: dotnet restore
+      - run: dotnet build -c Release --no-restore
+      - name: Run provider tests and a short EF specification suite
+        if: runner.os != 'Linux' || !inputs.full_tests
+        run: dotnet test -c Release --no-build --blame-hang --blame-hang-timeout 10m
+      - name: Run all tests across both transports and query modes
+        if: runner.os == 'Linux' && inputs.full_tests
+        run: bash scripts/test-all.sh "$EFCoreMajor"
+
+      - name: Verify the Native AOT application
+        if: runner.os == 'Linux' && inputs.full_tests
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+          project=tests/ZoneTree.Sql.EFCore.AotSmoke
+          dotnet publish "$project" -c Release -r linux-x64 -p:EmitCompilerGeneratedFiles=true -o "$RUNNER_TEMP/native"
+          grep -rq --include='*.EFInterceptors.*.g.cs' 'ZoneTreePrecompiledQuery.Parameter(' "$project/obj"
+          grep -rq --include='*.EFInterceptors.*.g.cs' 'ZoneTreePrecompiledQuery.ReadAsync(' "$project/obj"
+          grep -rq --include='ZoneTreeCapturedParameters.g.cs' 'ZoneTreePrecompiledQuery.Evaluate(' "$project/obj"
+          "$RUNNER_TEMP/native/ZoneTree.Sql.EFCore.AotSmoke"
+
+      - name: Pack providers and symbols
+        shell: bash
+        run: |
+          for provider in ZoneTree.Sql.EFCore ZoneTree.Sql.EFCore.Server; do
+            dotnet pack "src/$provider" -c Release --no-build -o artifacts/packages
+          done
+      - name: Run a consumer of the packaged providers
+        shell: bash
+        run: |
+          project=tests/ZoneTree.Sql.EFCore.PackageSmoke
+          dotnet restore "$project" --source artifacts/packages --source https://api.nuget.org/v3/index.json
+          dotnet run --project "$project" -c Release --no-restore
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: providers-ef${{ matrix.ef }}
+          path: artifacts/packages/
+          if-no-files-found: error

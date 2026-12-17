@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="ZoneTree.Sql.EFCore.Server" Version="[$(Version)]" />
-    <PackageReference Include="ZoneTree.Sql.Server" Version="[$(ZoneTreeSqlVersion)]" />
+    <PackageReference Include="ZoneTree.Sql.EFCore.Server" />
+    <PackageReference Include="ZoneTree.Sql.Server" />
   </ItemGroup>
 </Project>

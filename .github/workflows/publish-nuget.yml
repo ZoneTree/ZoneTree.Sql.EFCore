@@ -1,0 +1,90 @@
+name: Publish NuGet Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      full_tests:
+        description: Run the full specification matrix and Native AOT smoke tests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/dotnet.yml
+    with:
+      full_tests: ${{ inputs.full_tests }}
+
+  publish:
+    needs: verify
+    environment: nuget
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: providers-ef*
+          merge-multiple: true
+          path: artifacts/packages
+      - name: Check both releases before publishing either
+        run: |
+          for major in 10 11; do
+            version=$(dotnet msbuild src/ZoneTree.Sql.EFCore -p:EFCoreMajor="$major" -getProperty:Version)
+            tag=$(git ls-remote --tags origin "refs/tags/v$version")
+            if [[ -n "$tag" ]]; then
+              echo "::error::v$version is already tagged."
+              exit 1
+            fi
+            for id in ZoneTree.Sql.EFCore ZoneTree.Sql.EFCore.Server; do
+              test -f "artifacts/packages/$id.$version.nupkg"
+              test -f "artifacts/packages/$id.$version.snupkg"
+              status=$(curl -sS --retry 3 -o "$RUNNER_TEMP/versions.json" -w '%{http_code}' \
+                "https://api.nuget.org/v3-flatcontainer/${id,,}/index.json")
+              if [[ "$status" == 200 ]]; then
+                if grep -Fqi "\"$version\"" "$RUNNER_TEMP/versions.json"; then
+                  echo "::error::$id $version is already published."
+                  exit 1
+                fi
+              elif [[ "$status" != 404 ]]; then
+                echo "::error::Cannot verify $id on NuGet (HTTP $status)."
+                exit 1
+              fi
+            done
+            echo "$version" >> "$RUNNER_TEMP/releases"
+          done
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Publish the tested packages and symbols
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          while read -r version; do
+            for id in ZoneTree.Sql.EFCore ZoneTree.Sql.EFCore.Server; do
+              dotnet nuget push "artifacts/packages/$id.$version.nupkg" \
+                --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+            done
+          done < "$RUNNER_TEMP/releases"
+      - name: Tag and release both EF Core lines
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while read -r version; do
+            gh release create "v$version" artifacts/packages/*."$version".*nupkg \
+              --target "$GITHUB_SHA" --title "ZoneTree.Sql.EFCore $version" --generate-notes
+          done < "$RUNNER_TEMP/releases"

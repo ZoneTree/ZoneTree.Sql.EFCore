@@ -1,60 +1,110 @@
-# Provider design
+# Connections, queries and writes
 
-The embedded assembly registers EF Core Relational services. The server assembly supplies the client connection factory, native reader and design-time options method. Compiled queries can share the same model because the current connection selects the driver at execution time. EF Core's built-in shapers, identity resolution, navigation fixup and change tracker run in both modes.
+Both providers use the same EF Core model, query translator and change tracker. The connection determines where the SQL executes. Configure one provider per context instance.
 
-## Reads
+## Choose a connection
 
-1. The query generator emits ZoneTree SQL and captures parameter names, type mappings and nullability.
-2. The parameter processor keeps compatible collection parameters intact. String lists use `COALESCE` for missing values when a list contains NULL. The normal EF processor handles nullable columns and converted elements.
-3. Each eligible compiled query holds up to two SQL templates. Parameter names, nullability and object-array lengths determine reuse. EF's parameter processor can veto caching for a particular execution. Templates are immutable during execution and contain no bound values.
-4. For a flat projection that returns one value, the compiler reuses EF's row projection delegate. The executor opens the relational connection, leases a statement and binds mapped values. It checks for a second result and releases the reader even if projection fails. Flat synchronous ranges also use the compiled projection. Their cursor acquires the lease on first traversal and releases it on exhaustion, disposal or failure. One private reader per connection can be reused. Nested calls get independent readers.
-5. The usual EF pipeline handles includes, tracked entities, split queries, buffered results, custom execution strategies, interceptors and command diagnostics. Eligible streaming reads still bind directly to a native statement behind EF's relational reader. A compatibility check limits the optimization to recognized EF Core 10 and 11 query expression shapes.
-6. On disposal the lease resets bindings, closes any cursor and returns to its own session. The connection is released after the reader. A context cannot service concurrent operations. Use a separate context for each concurrent operation.
+| Storage | Configuration | Lifetime |
+| --- | --- | --- |
+| Private memory | `UseZoneTreeSql("Data Source=:memory:")` | One context, or one lease from a context pool |
+| Shared memory | `UseZoneTreeSql("Data Source=shop;Mode=Memory;Cache=Shared")` | Keep a connection open while the store is in use |
+| Directory | `UseZoneTreeSql("Data Source=data/shop")` | Persistent directory |
+| Single file | `UseZoneTreeSql("Data Source=shop.ztdb;Single File=True")` | Persistent file |
+| Server | `UseZoneTreeSqlServer(connectionString)` | A database provisioned on the server |
 
-For `SqlQuery<T>` the relational visitor corrects a scalar projection whose column carries the query root type `IQueryable<T>`. Using the element type avoids an implicit cast that could change invalid text to zero during SQL composition.
+A server connection string identifies the host and database, for example `Server=127.0.0.1;Database=shop;User=app`. Supply credentials and transport settings through your application's configuration. See the [server guide](https://github.com/ZoneTree/ZoneTree.Sql.Server/blob/main/docs/server-guide.md).
 
-The query compiler looks for raw SQL in tables, joins, set operations and projected scalar subqueries. Streaming queries check typed reads inside EF’s nullable branches and detailed error handlers. Retrying queries instead check the reader delegates in EF’s `ReaderColumn` array before those delegates fill the buffer. This preserves ordinal remapping for reordered columns and avoids checking data a second time when reading the buffer. Ordinary model queries incur no extra per-row checks.
+You can also pass an open `ZoneTreeSqlConnection` or `ZoneTreeSqlClientConnection`. By default, the caller owns the connection. Set `contextOwnsConnection: true` to transfer ownership to the context.
 
-The exception detector recognizes `OperationCanceledException`. An interrupted driver operation also counts as cancellation when the caller’s token has been canceled. The same interruption code can indicate a timeout, so the code alone is insufficient.
+For example, two short-lived contexts can share a private in-memory database by using the same open connection in sequence.
 
-Thread-safety checks remain enabled by default. The scoped concurrency detector tracks recursion under one lock. Asynchronous operations flow an ownership token. Flat synchronous calls use the current thread until they return, avoiding an execution-context allocation per row. Both paths check existing ownership. A terminal query needs one critical section. Streaming queries enter and leave the guard on every step.
+```csharp
+await using var connection = new ZoneTree.Sql.ZoneTreeSqlConnection("Data Source=:memory:");
+await connection.OpenAsync();
 
-The embedded driver pools databases by path. The client driver pools server sessions. An owned private memory store stays open across EF commands and closes on pool reset or disposal.
+var options = new DbContextOptionsBuilder<Shop>()
+    .UseZoneTreeSql(connection)
+    .Options;
 
-### Collection translation
+await using (var writer = new Shop(options))
+{
+    await writer.Database.EnsureCreatedAsync();
+    writer.Products.Add(new Product { Name = "Mouse", Units = 3 });
+    await writer.SaveChangesAsync();
+}
 
-Ordinary list membership can use native `IN` binding. When EF requests one serialized parameter, the provider uses EF's collection mapping and exposes the elements through `json_each`. The engine returns text for keys and values. The provider converts the key to an integer for ordering and casts each value to its mapped type.
+await using var reader = new Shop(options);
+var count = await reader.Products.CountAsync();
+```
 
-An array index can depend on the outer row. ZoneTree cannot resolve that row inside `OFFSET`, so the translator filters on the original ordinal for an unfiltered collection in its natural order. Filtering, sorting or paging can change element positions. Those queries retain EF's normal translation. For set operations, the generator groups the `UNION ALL` rows of a values list inside one operand so that the enclosing operation applies to every row.
+Driver pools reuse database handles or server sessions. An EF context pool reuses context instances. For concurrent work, use separate contexts and connections. Finish or dispose each streaming query before releasing its context.
 
-## Precompiled queries
+## Native execution
 
-EF's precompiler constructs standard relational commands directly. `CommandConstantFactory` recognizes EF's command and input parameter constructors and keeps the original type mapping expressions. The generated C# calls public provider factories once per template. Unknown shapes retain EF's resolver. The terminal reader uses the generated row shaper directly and checks the current connection options, execution strategy and command logging before each read. EF handles buffered, tracked and split queries.
+The provider translates LINQ to parameterized SQL. For eligible operations it leases a prepared statement from the current session, binds values and reads the result directly. EF still materializes the projection and applies tracking and identity resolution.
 
-EF also emits a call to `Compile(preferInterpretation: true).Invoke()` to extract captured parameters. The bundled C# generator recognizes those calls in EF-generated ZoneTree interceptor files. For an instance field on a constant closure with an ordinary conversion to `object`, it reads the field at invocation time. Other expressions go to EF's original evaluator. No application source or EF-generated files are edited.
+- Queries that use `First`, `Single` or their default-returning variants can use a direct reader for scalar and flat DTO projections. `Single` still checks for a second row.
+- A synchronous range can stream rows through the compiled projection. Finishing enumeration, disposing the enumerator or encountering an error releases the statement.
+- An interceptor, command logging, buffering or a special parameter can require a `DbCommand`. The provider chooses this path automatically.
 
-## Writes and failure handling
+Use the same options callback with either provider. To force the ADO.NET path for comparison or diagnostics, turn off native execution.
 
-EF orders commands by dependency. Adjacent inserts can share one statement when table, column order and read/write roles agree. ZoneTree evaluates `VALUES` in order and appends generated values to the result in that order. EF's result mappings assign one row to each entity. All-default inserts use individual statements. A single statement runs through the native reader when eligible. When insert parameters follow the exact order of the placeholders, the provider binds them by position to avoid sending parameter names. The generator records SQL and parameter boundaries while writing each statement. Embedded batches use these offsets to lease individual statements without parsing delimiters in SQL. Remote batches use one native script with named parameters and advance with `NextResultAsync` and `ReadResultAsync`. Both consume statements without result columns and preserve empty `RETURNING` results for EF’s concurrency checks.
+```csharp
+var options = new DbContextOptionsBuilder<Shop>()
+    .UseZoneTreeSql("Data Source=data/shop", sql => sql.UseNativeQueries(false))
+    .Options;
+```
 
-EF controls transactions across batches. A zero-row update or delete raises `DbUpdateConcurrencyException` before commit. This is separate from a serialization conflict reported by the engine. With retries enabled, an operation can run more than once. Keep external effects out of the replayable unit. EF can buffer reads when using a retrying execution strategy.
+Use `ToQueryString()` to inspect translated SQL. For timing, use the same logging and interception settings as the application you are measuring.
 
-For `ExecuteUpdate` queries with more than two table sources, EF projects the source query into a subquery and joins it to the update target by primary key. This keeps references to the target inside the scope of the original joins. ZoneTree cannot resolve the update target alias in a later `JOIN ... ON` within `UPDATE ... FROM`.
+## Saving changes
 
-Migration history uses the EF history table. Concurrent migrators update a common key in `__EFMigrationsLock` within the migration transaction. Serializable conflict detection can reject one migrator. This mechanism provides no exclusion for SQL that explicitly suppresses transactions. Run such migrations with a single migration worker.
+EF orders writes by dependency and batches up to 64 modifications by default. Adjacent inserts with matching columns can share a multi-row `VALUES` statement. `RETURNING` supplies generated keys, defaults and computed values in input order. EF propagates principal keys to dependents.
 
-## Table rebuilds
+A multi-row insert is atomic. If it fails, `DbUpdateException.Entries` can include every entry in the statement. Set `sql.MaxBatchSize(1)` when you need one statement per change. EF controls transactions and savepoints across batches.
 
-The migration SQL generator groups compatible column and constraint changes for each table. It emits native column renames first so the engine can update references. The replacement schema comes from the migration target model. A migration command reads the catalog inside EF's transaction, checks for columns and constraints that would disappear, and plans the copy. A self-reference on the replacement points at the replacement itself until it receives the original table name.
+`ExecuteUpdate` and `ExecuteDelete` bypass the change tracker. They take effect immediately. Enclose related calls in an explicit transaction and reload affected tracked entities. A single update must target one table, even when its query joins several tables.
 
-Dropping a referenced table can delete or update child rows even when foreign-key checks are deferred. For `NO ACTION`, the provider defers checks during the swap. ZoneTree.Sql 1.0.7 enforces `RESTRICT` immediately. For `RESTRICT`, `CASCADE`, `SET NULL` and `SET DEFAULT`, it copies the affected child tables in dependency order, starting at the leaves. This needs space for the replacement and the affected child rows. The provider restores table definitions and indexes before reinserting rows, restores parents before children, and installs triggers last to avoid firing them during the copy. An error during restoration or validation rolls back the migration. Live migrations check the affected foreign keys before leaving the command.
+## Conflicts and retries
 
-Script generation uses the same planner. On the first rebuild, the provider reconstructs the starting catalog in a private in-memory database from the earlier migrations and the preceding schema statements. It emits a guard that compares relevant stored definitions and detects extra incoming references before executing the swap. Scripts rely on the engine's foreign-key enforcement at execution and commit. They require the original migration history to reconstruct the schema and cannot infer objects created outside it.
+| Situation | How to handle it |
+| --- | --- |
+| A row changed or disappeared since EF read it | Handle `DbUpdateConcurrencyException`. Reload the row and decide whether to merge or discard changes. |
+| A write conflict, lock timeout or schema conflict interrupted an operation | Opt in to `EnableConflictRetries()` for replayable work. |
+| The connection dropped during commit | Check the outcome using a stable operation ID before repeating the write. The provider leaves this decision to the application. |
 
-## Reverse engineering
+Configure an application-managed concurrency token with `IsConcurrencyToken()` and assign a new value when updating the row. ZoneTree has no automatically generated `rowversion` type.
 
-The database model factory combines catalog SQL with column, index and foreign-key metadata. It uses ZoneTree's parser to extract check expressions, including quotes and nested expressions. EF's database metadata has no collection for checks. Temporary annotations carry them to the design-time code generator, which emits standard `ToTable(t => t.HasCheckConstraint(...))` calls. Rebuild validation shares the naming logic so an anonymous check can be recognized on the original database.
+Automatic retries are off by default. When enabled, the default limit is three retries with a maximum delay of two seconds. Run an explicit transaction inside the execution strategy so EF can repeat the entire unit of work. Use a fresh context for each attempt.
 
-For schema objects that need their original SQL, the generated context keeps `ZoneTree:IndexSql:<name>`, `ZoneTree:ViewSql` and `ZoneTree:TriggersSql` on the owning entity. `ZoneTree:ViewOrder` records the order for creating views. A trigger group retains catalog order and can contain multiple statements per trigger. View triggers stay on the view mapping, since EF's `HasTrigger` would also map a table.
+```csharp
+var options = new DbContextOptionsBuilder<Shop>()
+    .UseZoneTreeSql("Data Source=data/shop", sql => sql.EnableConflictRetries())
+    .Options;
 
-The migration model differ delegates relational operations to EF, validates the stored definitions against their owners, and emits `SqlOperation` instances for changes to those objects. It removes dependent objects before table changes, then installs indexes, views and triggers in that order. Replacing a view also reinstalls its triggers. This path is shared by migrations, `EnsureCreated()` and `GenerateCreateScript()`.
+await using var coordinator = new Shop(options);
+var strategy = coordinator.Database.CreateExecutionStrategy();
+
+await strategy.ExecuteAsync(async () =>
+{
+    await using var shop = new Shop(options);
+    await using var transaction = await shop.Database.BeginTransactionAsync();
+
+    await shop.Products.Where(p => p.Units < 5)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.Units, 10));
+
+    await transaction.CommitAsync();
+});
+```
+
+Keep external effects such as sending receipts outside the retry delegate. Retrying strategies can buffer query results. Cancellation and connection loss do not trigger automatic retries. Use explicit EF transactions for multi-step writes. Ambient `TransactionScope` enlistment is unsupported.
+
+## Compiled queries and Native AOT
+
+Use [compiled queries](perf.md#compiled-lookups) for frequently repeated query shapes. The provider packages also contain a generator that reads captured parameter values in eligible EF precompiled queries. It falls back to EF's evaluator for other expressions.
+
+Native AOT support in EF Core is experimental. The [example project](../tests/ZoneTree.Sql.EFCore.AotSmoke) shows the EF Tasks, Design and interceptor settings. Exercise your application's actual queries in the published binary, including cancellation and error paths.
+
+For EF Core 10.0.16, the generated `SingleOrDefaultAsync` interceptor can omit the cancellation token. Pass it through asynchronous enumeration with `query.AsAsyncEnumerable().SingleOrDefaultAsync(token)`. EF Core 11.0.1 forwards the token directly.
+
+[Type mappings and LINQ](compatibility.md) · [Migrations and scaffolding](migrations.md) · [Performance](perf.md)

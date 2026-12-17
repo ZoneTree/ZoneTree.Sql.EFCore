@@ -1,13 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
+    <PackageTags>efcore, entityframeworkcore, zonetree, sql, database, server, client</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Entity Framework Core support for remote ZoneTree.Sql.Server databases.</Description>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
     <ProjectReference Include="../ZoneTree.Sql.EFCore/ZoneTree.Sql.EFCore.csproj" />
-    <PackageReference Include="ZoneTree.Sql.Client" Version="$(ZoneTreeSqlVersion)" Condition="'$(ZoneTreeSqlRoot)' == ''" />
+    <PackageReference Include="ZoneTree.Sql.Client" Condition="'$(ZoneTreeSqlRoot)' == ''" />
     <ProjectReference Include="$(ZoneTreeSqlRoot)/ZoneTree.Sql.Server/src/ZoneTree.Sql.Client/ZoneTree.Sql.Client.csproj" Condition="'$(ZoneTreeSqlRoot)' != ''" />
   </ItemGroup>
 </Project>

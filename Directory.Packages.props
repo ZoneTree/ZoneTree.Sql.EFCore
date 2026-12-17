@@ -1,0 +1,35 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageFloatingVersionsEnabled>true</CentralPackageFloatingVersionsEnabled>
+    <!-- Local restores follow stable releases. CI selects one release for the entire matrix. -->
+    <ZoneTreeSqlVersion Condition="'$(ZoneTreeSqlVersion)' == ''">*</ZoneTreeSqlVersion>
+    <EFCoreVersion Condition="'$(EFCoreMajor)' == '11'">11.0.1</EFCoreVersion>
+    <EFCoreVersion Condition="'$(EFCoreMajor)' == '10'">10.0.16</EFCoreVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageVersion Include="ZoneTree.Sql" Version="$(ZoneTreeSqlVersion)" />
+    <PackageVersion Include="ZoneTree.Sql.Client" Version="$(ZoneTreeSqlVersion)" />
+    <PackageVersion Include="ZoneTree.Sql.Server" Version="$(ZoneTreeSqlVersion)" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="[$(EFCoreVersion),$([MSBuild]::Add($(EFCoreMajor),1)).0.0)" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+  </ItemGroup>
+
+  <!-- Tools, tests and benchmarks -->
+  <ItemGroup>
+    <PackageVersion Include="ZoneTree.Sql.EFCore.Server" Version="[$(Version)]" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="$(EFCoreVersion)" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Tasks" Version="$(EFCoreVersion)" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational.Specification.Tests" Version="$(EFCoreVersion)" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.6.0" />
+    <PackageVersion Include="NUnit" Version="4.6.1" />
+    <PackageVersion Include="NUnit3TestAdapter" Version="6.2.0" />
+    <PackageVersion Include="xunit.v3" Version="4.0.1" Condition="'$(EFCoreMajor)' == '11'" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <PackageVersion Include="ZoneTree.Sql.Mapper" Version="1.0.0" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="$(EFCoreVersion)" />
+    <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" Condition="'$(EFCoreMajor)' == '11'" />
+    <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" Condition="'$(EFCoreMajor)' == '10'" />
+  </ItemGroup>
+</Project>
