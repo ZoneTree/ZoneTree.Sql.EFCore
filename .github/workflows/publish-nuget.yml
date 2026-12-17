@@ -24,7 +24,6 @@ jobs:
 
   publish:
     needs: verify
-    environment: nuget
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -66,13 +65,15 @@ jobs:
             done
             echo "$version" >> "$RUNNER_TEMP/releases"
           done
-      - uses: NuGet/login@v1
-        id: login
+      - name: NuGet login
+        id: nuget-login
+        uses: NuGet/login@v1
         with:
-          user: ${{ vars.NUGET_USER }}
+          user: koculu
+
       - name: Publish the tested packages and symbols
         env:
-          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: |
           while read -r version; do
             for id in ZoneTree.Sql.EFCore ZoneTree.Sql.EFCore.Server; do

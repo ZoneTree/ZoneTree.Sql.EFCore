@@ -48,5 +48,3 @@ Omit the major version to run both lines. The script compares names and results 
 - When updating EF, run the compliance tests. The [common inventory](../tests/ZoneTree.Sql.EFCore.Specifications/Uncovered.common.txt) and the [10](../tests/ZoneTree.Sql.EFCore.Specifications/Uncovered.10.txt) and [11](../tests/ZoneTree.Sql.EFCore.Specifications/Uncovered.11.txt) inventories list upstream test bases without a derived suite. Remove entries as suites are implemented and explain any additions.
 - Follow the existing C# formatting. Use underscores to group thousands in Markdown tables and a dot for decimals. Keep commands and code executable.
 - Keep dependencies small and preserve third-party notices. Contributions are distributed under the [MIT license](../LICENSE).
-
-See [publishing the providers](../docs/release.md) for package validation and releases.
