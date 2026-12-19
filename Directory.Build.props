@@ -2,7 +2,7 @@
   <PropertyGroup>
     <EFCoreMajor Condition="'$(EFCoreMajor)' == ''">11</EFCoreMajor>
     <TargetFramework>net$(EFCoreMajor).0</TargetFramework>
-    <Version>$(EFCoreMajor).0.1</Version>
+    <Version>$(EFCoreMajor).0.2</Version>
     <LangVersion>15.0</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
