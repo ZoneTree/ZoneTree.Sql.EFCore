@@ -9,6 +9,8 @@
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <!-- Use ZoneTree 2.2.9 even with the released SQL 1.1.0 package. -->
+    <PackageReference Include="ZoneTree" Condition="'$(ZoneTreeSqlRoot)' == ''" />
     <PackageReference Include="ZoneTree.Sql" Condition="'$(ZoneTreeSqlRoot)' == ''" />
     <ProjectReference Include="$(ZoneTreeSqlRoot)/ZoneTree.Sql/src/ZoneTree.Sql/ZoneTree.Sql.csproj" Condition="'$(ZoneTreeSqlRoot)' != ''" />
     <InternalsVisibleTo Include="ZoneTree.Sql.EFCore.Server" />

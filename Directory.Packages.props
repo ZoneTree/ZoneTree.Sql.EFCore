@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageVersion Include="ZoneTree" Version="2.2.9" />
     <PackageVersion Include="ZoneTree.Sql" Version="$(ZoneTreeSqlVersion)" />
     <PackageVersion Include="ZoneTree.Sql.Client" Version="$(ZoneTreeSqlVersion)" />
     <PackageVersion Include="ZoneTree.Sql.Server" Version="$(ZoneTreeSqlVersion)" />
